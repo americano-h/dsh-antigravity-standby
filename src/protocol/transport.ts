@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
 import { JsonRpcLineTransport, JsonRpcResponseError } from '@deepseek-ai/dsh-sdk-protocol'
@@ -26,6 +27,7 @@ interface ActiveTurnState {
 }
 
 const EFFORT_SUFFIX = /-(?:low|medium|high|xhigh|max)$/
+const { name, version } = createRequire(import.meta.url)('dsh-antigravity-standby/package.json') as { name: string; version: string }
 
 /** Production factory uses only public package exports and the host-owned subprocess range. */
 export function createConnectionFactory(ctx: { subprocess: Pick<Context['subprocess'], 'resolveExecutable' | 'spawn'> }): ConnectionFactory {
@@ -123,7 +125,7 @@ export class ManagedAcpConnection implements AgyConnection {
     const response = protocolObject(await this.send('initialize', {
       protocolVersion: 1,
       clientCapabilities: {},
-      clientInfo: { name: 'dsh-antigravity-standby', title: 'standby · Antigravity', version: '0.1.0-dev.1' },
+      clientInfo: { name, title: 'standby · Antigravity', version },
     }))
     if (isObject(response.agentInfo) && typeof response.agentInfo.version === 'string' && response.agentInfo.version) {
       this.runtimeVersion = response.agentInfo.version

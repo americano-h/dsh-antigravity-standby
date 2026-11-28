@@ -1,21 +1,24 @@
 # DSH Antigravity Standby
 
-[简体中文](README.zh.md) · Version `0.1.0-dev.1` (DSH `web` Profile only)
+[简体中文](README.zh.md) · Version `0.1.0`
 
 Type `@` in a DSH conversation and select **Antigravity standby** to delegate tasks to your local official Antigravity CLI (`agy`). A native, resumable child conversation carries the task and its context: tasks assigned by the parent report back automatically once, direct follow-ups stay in the child conversation, and the parent can reference the child with `@` for read-only lookup without starting a new CLI turn.
-
-> - Current build: **`0.1.0-dev.1`**, verified with M0 protocol probing, automated unit/integration tests, isolated installation in `~/.dsh/profiles/web/`, and live coexistence/resumption tests against `agy 1.5.18` alongside `dsh-codex-standby`.
-> - `-dev` builds are strictly guarded by `scripts/install.mjs` so they **can only be installed into the `web` Profile** and never touch the Desktop Profile.
 
 ## Installation
 
 - **Platform & Host**: macOS, DSH `0.2.3-alpha.2` (isolated Web Profile `~/.dsh/profiles/web/`), Node `^24.22.3 || >=25.0.0`.
 - **Backend CLI**: Official local `agy` CLI **`>= 1.5.18`**, authenticated locally (run `agy acp --login` if needed).
 
-Install the development package in the isolated Web Profile:
+Install the package in the Web Profile:
 
 ```sh
-dsh plugin --profile web add dsh-antigravity-standby@0.1.0-dev.1 --registry=https://registry.npmjs.org
+dsh plugin --profile web add dsh-antigravity-standby@0.1.0 --registry=https://registry.npmjs.org
+```
+
+You can also download the [prebuilt package](https://github.com/americano-h/dsh-antigravity-standby/releases/download/v0.1.0/dsh-antigravity-standby-0.1.0.tgz). Keep it in a fixed location and install it using its absolute path:
+
+```sh
+dsh plugin --profile web add /absolute/path/to/dsh-antigravity-standby-0.1.0.tgz
 ```
 
 To build and install from a source checkout:

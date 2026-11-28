@@ -1,21 +1,24 @@
 # DSH Antigravity Standby
 
-[English](README.md) · 版本 `0.1.0-dev.1`（仅限 DSH `web` Profile 安装与测试）
+[English](README.md) · 版本 `0.1.0`
 
 在 DSH 主会话输入 `@` 并选择 **Antigravity standby**，将任务委派给本机官方 Antigravity CLI（`agy`）。原生可续接子会话负责整理并交接上下文：主代理发起的任务完成后自动回报一次；用户在子会话内直接续问时，答复留在子会话；主会话需要背景时再通过 `@` 只读引用已有问答。
-
-> - 当前版本为 **`0.1.0-dev.1`**，已完成 M0 协议实测、前后端实现、自动化测试，并安装至本机隔离 DSH `web` Profile（`~/.dsh/profiles/web/`）完成与 `agy 1.5.18` 及 `dsh-codex-standby` 的共存联调。
-> - 带 `-dev` 后缀的开发构建由安装脚本强制保护，**仅允许安装到 `web` Profile**，绝不写入 Desktop Profile。
 
 ## 安装
 
 - **平台与宿主**：macOS，DSH `0.2.3-alpha.2`（隔离 Web Profile `~/.dsh/profiles/web/`），Node `^24.22.3 || >=25.0.0`。
 - **后端 CLI**：本机已安装并完成登录的官方 `agy` CLI，已验证最低版本 **`1.5.18`**（若未登录可在终端运行 `agy acp --login`）。
 
-在隔离的 Web Profile 中安装开发版：
+在 Web Profile 中安装插件：
 
 ```sh
-dsh plugin --profile web add dsh-antigravity-standby@0.1.0-dev.1 --registry=https://registry.npmjs.org
+dsh plugin --profile web add dsh-antigravity-standby@0.1.0 --registry=https://registry.npmjs.org
+```
+
+也可以下载[预编译安装包](https://github.com/americano-h/dsh-antigravity-standby/releases/download/v0.1.0/dsh-antigravity-standby-0.1.0.tgz)，保存到固定位置并使用绝对路径安装：
+
+```sh
+dsh plugin --profile web add /absolute/path/to/dsh-antigravity-standby-0.1.0.tgz
 ```
 
 也可以在源码目录中构建并安装：
