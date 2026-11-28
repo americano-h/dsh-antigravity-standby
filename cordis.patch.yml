@@ -1,0 +1,5 @@
+# Activate the host contribution via the DSH bundle installer.
+- insert:
+    - id: antigravity-standby
+      name: dsh-antigravity-standby
+      config: {}

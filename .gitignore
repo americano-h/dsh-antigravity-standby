@@ -1,0 +1,49 @@
+# Local tests and test configuration
+/tests/
+/tsconfig.tests.json
+/coverage/
+
+# Requirements, project memory and test evidence
+/AGENTS.md
+/CLAUDE.md
+/PRD.md
+/prd_v*.md
+/spec.md
+/log.md
+archive/
+/compatibility/
+/review/
+/design/
+/research/
+
+# Dependencies, generated files and local builds
+node_modules/
+.pnpm-store/
+/lib/
+/dist/
+/release/
+/*.tgz
+*.tsbuildinfo
+
+# Developer builds and deployment bundles in staging
+/deploy/*-dev*.tgz
+/package-lock.json
+/yarn.lock
+
+# Local profiles, credentials, logs and editor state
+.dsh/
+.codex/
+.gemini/
+.agents/
+/profiles/
+/plugin-data/
+/antigravity-standby.config.json
+.env
+.env.*
+.npmrc
+*.log
+*.tmp
+.DS_Store
+.obsidian/
+.vscode/
+.idea/
