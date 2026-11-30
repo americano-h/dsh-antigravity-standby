@@ -97,18 +97,36 @@ export function registerTools(ctx: Context, service: StandbyService, host: Stand
         const write = host.canWriteWorkspace?.(root) && host.canWriteWorkspace?.(child)
         const turn = currentChildTurn(child)
         if (!turn?.source) throw new Error('The origin of this child turn is unavailable.')
-        const outcome = await service.runInChild(
-          parent, child.id,
-          { name: descriptor.label, prompt: args.brief, request_id: child.id + ':' + turn.seq, sandbox: write ? 'workspace-write' : 'read-only' },
-          exec.signal, !!args.read_only || !write, turn.source,
-        )
-        return {
-          status: outcome.status,
-          turnId: outcome.turnId,
-          text: outcome.text.slice(0, 24000),
-          partial: outcome.partial || outcome.text.length > 24000,
-          errorCode: outcome.errorCode,
-          ...(outcome.usage ? { usage: outcome.usage } : {}),
+        const bridge = new AbortController()
+        const forward = () => bridge.abort(exec.signal.reason)
+        exec.signal.addEventListener('abort', forward, { once: true })
+        // The host does not abort a tool when its child session is stopped or
+        // disposed without cancelling the turn. Stop waiting as soon as the
+        // bound child is no longer running instead of leaving the call pending.
+        const watchdog = setInterval(() => {
+          if (child.status !== 'running') bridge.abort(new Error('CHILD_INACTIVE'))
+        }, 1000)
+        watchdog.unref?.()
+        try {
+          const outcome = await service.runInChild(
+            parent, child.id,
+            { name: descriptor.label, prompt: args.brief, request_id: child.id + ':' + turn.seq, sandbox: write ? 'workspace-write' : 'read-only' },
+            bridge.signal, !!args.read_only || !write, turn.source,
+          )
+          return {
+            status: outcome.status,
+            turnId: outcome.turnId,
+            text: outcome.text.slice(0, 24000),
+            partial: outcome.partial || outcome.text.length > 24000,
+            errorCode: outcome.errorCode,
+            ...(outcome.usage ? { usage: outcome.usage } : {}),
+          }
+        } catch (error) {
+          if (bridge.signal.aborted && !exec.signal.aborted) throw new Error('Standby bridge closed because the child conversation is no longer running.')
+          throw error
+        } finally {
+          clearInterval(watchdog)
+          exec.signal.removeEventListener('abort', forward)
         }
       },
     }))

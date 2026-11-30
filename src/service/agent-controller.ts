@@ -5,7 +5,7 @@ import type { AgyConnection, ConnectionFactory, NormalizedTurn } from '../protoc
 import type { EventProjector } from '../events/projector.ts'
 import type { ApprovalBroker } from '../approvals/broker.ts'
 import type { StandbyScheduler } from './scheduler.ts'
-import type { AgentId, ConversationId, MessageId, StandbyFact, TurnId, TurnOutcome } from '../types.ts'
+import type { AgentId, CommitInput, ConversationId, MessageId, StandbyFact, TurnId, TurnOutcome } from '../types.ts'
 import { fail, isObject } from '../host/seams.ts'
 
 export interface ControllerDependencies {
@@ -54,8 +54,8 @@ export class AgentController {
     return result
   }
 
-  private async commit(facts: StandbyFact[]): Promise<void> {
-    await this.dependencies.repository.commit(this.agentId, { facts })
+  private async commit(facts: StandbyFact[], events?: CommitInput['events']): Promise<void> {
+    await this.dependencies.repository.commit(this.agentId, { facts, ...(events ? { events } : {}) })
   }
 
   schedule(): void {
@@ -293,6 +293,27 @@ export class AgentController {
     })
   }
 
+  /** Settle an active turn that will never receive an ACP terminal notification. */
+  private async failActiveTurn(code: string, text: string, execution: 'recovery_required' | 'unavailable' = 'recovery_required'): Promise<void> {
+    const turnId = this.record.activeTurnId
+    if (!turnId || this.document.outcomes.some(outcome => outcome.turnId === turnId)) return
+    const items = this.document.items.filter(item => item.turnId === turnId && item.kind === 'agentMessage')
+    const partialText = items.map(item => item.text).filter(Boolean).join('\n')
+    const completedAt = new Date().toISOString()
+    const outcome: TurnOutcome = {
+      turnId, completedAt, status: code === 'INTERRUPTED' ? 'interrupted' : 'failed',
+      text: partialText || text, partial: !!partialText,
+      selection: partialText ? 'latest_null_phase' : 'empty', errorCode: code,
+    }
+    const message = this.document.messages.find(item => item.agyTurnId === turnId && item.state === 'submitted')
+    const facts: StandbyFact[] = [
+      { type: 'execution.changed', execution, queuePaused: true, activeTurnId: null, diagnosticCode: code },
+      ...(message ? [{ type: 'message.delivery' as const, messageId: message.messageId, state: 'failed' as const, turnId }] : []),
+      { type: 'turn.terminal', outcome, notification: { completionId: `${this.agentId}:${turnId}:${this.record.revision + 1}`, turnId, terminalRevision: this.record.revision + 1, autoReport: !this.record.nativeChild, state: 'pending', createdAt: completedAt } },
+    ]
+    await this.commit(facts, [{ generation: this.record.generation, turnId, itemId: null, kind: 'turn.terminal', data: { status: outcome.status, code } }])
+  }
+
   private async handleFailure(stage: string, error: unknown): Promise<void> {
     this.dependencies.onError(this.agentId, stage, error)
     if (this.closed) return
@@ -318,6 +339,8 @@ export class AgentController {
         facts: [state, { type: 'turn.terminal', outcome, notification: { completionId: turnId, turnId, terminalRevision: this.record.revision + 1, autoReport: !this.record.nativeChild, state: 'pending', createdAt: completedAt } }],
         events: [{ generation: this.record.generation, turnId, itemId: null, kind: 'turn.terminal', data: { status: 'failed', code: safeCode } }],
       })
+    } else if (this.record.activeTurnId) {
+      await this.failActiveTurn(safeCode, `Antigravity 进程在轮次完成前退出，本轮未完成，已保留部分输出。可续接或重试。 (${safeCode})`, state.execution === 'unavailable' ? 'unavailable' : 'recovery_required')
     } else await this.commit([state])
     this.deferCleanup(stage)
   }
@@ -358,7 +381,7 @@ export class AgentController {
       if (timer) clearTimeout(timer)
       if (resolveWait) this.terminalWaiters.delete(resolveWait)
       if (this.record.activeTurnId) {
-        await this.commit([{ type: 'execution.changed', execution: 'recovery_required', queuePaused: true, diagnosticCode: 'PROCESS_EXITED' }])
+        await this.failActiveTurn('INTERRUPTED', '本轮已停止，部分输出已保留。', 'recovery_required')
         await this.closeProcess()
       }
     })
@@ -478,7 +501,8 @@ export class AgentController {
       await this.closeProcess()
       await this.notifications
       await this.dependencies.projector.flush(this.agentId)
-      await this.commit([{ type: 'execution.changed', execution: this.record.activeTurnId ? 'recovery_required' : 'paused', queuePaused: true }])
+      if (this.record.activeTurnId) await this.failActiveTurn('CHILD_DISPOSED', '子会话已结束，本轮未完成，已保留部分输出。', 'recovery_required')
+      else await this.commit([{ type: 'execution.changed', execution: 'paused', queuePaused: true }])
       if (this.cleanupFailure) throw this.cleanupFailure
     })()
     return this.disposal

@@ -1,6 +1,6 @@
 {
   "name": "dsh-antigravity-standby",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Persistent Antigravity CLI standby for DeepSeek Harness",
   "repository": {
     "type": "git",
@@ -37,7 +37,8 @@
     "./icon": "./icon.png"
   },
   "files": [
-    "README.zh.md",
+    "README.md",
+    "README-en.md",
     "config/config.default.json",
     "cordis.patch.yml",
     "lib/index.js",

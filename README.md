@@ -1,27 +1,165 @@
 # DSH Antigravity Standby
 
-[简体中文](README.zh.md) · Version `0.1.0`
+[English](README-en.md) · 版本 `0.1.1` · DSH Standby 系列
 
-Type `@` in a DSH conversation and select **Antigravity standby** to delegate tasks to your local official Antigravity CLI (`agy`). A native, resumable child conversation carries the task and its context: tasks assigned by the parent report back automatically once, direct follow-ups stay in the child conversation, and the parent can reference the child with `@` for read-only lookup without starting a new CLI turn.
+DSH Antigravity Standby 把 DeepSeek Harness 的委派流接到本机官方 Antigravity CLI（`agy`）。主会话照常讨论和分工，执行交给 Antigravity，结果回到原生可续接子会话；下次打开同一子会话，继续原来的 `conversationId`。
 
-## Installation
+> - 系列：DSH Standby，一套界面与工具，支持多个本机 coding agent 后端。
+> - 本插件后端：Antigravity CLI（`agy`），通过官方 ACP 协议通信。
+> - 运行形态：DSH 原生子会话与 Antigravity `conversationId` 一一绑定。
+> - 适用环境：macOS 上的 DSH Web，本机已安装并登录 `agy`。
 
-- **Platform & Host**: macOS, DSH `0.2.3-alpha.2` (isolated Web Profile `~/.dsh/profiles/web/`), Node `^24.22.3 || >=25.0.0`.
-- **Backend CLI**: Official local `agy` CLI **`>= 1.5.18`**, authenticated locally (run `agy acp --login` if needed).
+## 背景与动机
 
-Install the package in the Web Profile:
+### 同一类问题
+
+- DSH 已经有原生子代理，但用户可能更习惯 Antigravity 的模型、工具链和推理档位。
+- 在终端与 DSH 之间来回搬运上下文成本很高，状态也容易分散。
+- 一次性命令行调用无法在 DSH 会话里追问、回查和停止，协作退化为“发一条命令，再手工搬结果”。
+
+### Standby 系列的做法
+
+- 把本机 coding agent 视为 DSH 的一种外部后端，用原生可续接子会话承载它。
+- DSH 负责会话、上下文、权限、可见性和界面；CLI 负责执行，并持久化自己的会话记录。
+- 一个产品、多个后端：Codex 与 Antigravity 共用交互契约，后端差异由适配层吸收，用户不必学两套操作。
+
+### 本插件的定位
+
+- 适合：主线讨论在 DSH，执行交给 Antigravity；需要多轮审阅、追问和续接；希望结果自动回到主会话。
+- 也适合：需要明确的只读轮次、进程级沙箱和可回收的 CLI 进程树。
+- 不适合：只想跑一条一次性 shell 命令，或本机没有可用的 `agy` 登录。
+
+## 系列共性
+
+以下行为由 DSH Standby 系列共同定义。Codex 与 Antigravity 的入口、卡片、队列和设置结构一致；本插件只替换后端协议与专有选项。
+
+### 1. 从 `@` 菜单发起委派
+
+在主会话输入 `@`，菜单会在“文件与文件夹”上方列出每个可用的 provider。选中 **Antigravity standby** 只写入草稿，发送后才执行；发送内容以固定前缀 `[Delegate to Antigravity Standby]` 开头，后接你的任务。原生子会话继承已结束的对话轮次，主代理另外传入本轮目标、约束、引用和路径。
+
+![主会话 @ 菜单中的 Antigravity standby 入口](https://raw.githubusercontent.com/americano-h/dsh-antigravity-standby/main/docs/screenshots/antigravity/01-delegate-menu.png)
+
+### 2. 原生可续接子会话
+
+子会话使用 DSH 原生的卡片、侧栏和状态栏。一个子会话绑定一个 Antigravity `conversationId`：首次执行建立会话，之后恢复同一会话再开新轮。刷新页面、重启 DSH 或隔天回来，仍可续接原会话。可续接卡片的底栏显示“已完成 · 可续接”。
+
+![Antigravity standby 子会话完成结果](https://raw.githubusercontent.com/americano-h/dsh-antigravity-standby/main/docs/screenshots/antigravity/02-child-result.png)
+
+### 3. 主会话自动回报一次
+
+主代理发起的轮次完成后，结果自动回到父会话一次，不需要点击“接收”或“交接”。回报通常控制在约 1–2k token，保留结论、改动、文件位置、验证结果和遗留问题；长输出留在子会话记录中按需查看。
+
+![主会话收到 Antigravity standby 的自动回报](https://raw.githubusercontent.com/americano-h/dsh-antigravity-standby/main/docs/screenshots/antigravity/03-parent-report.png)
+
+### 4. 子会话内续问，结果留在本地
+
+直接在子会话里追问，会续接同一个 `conversationId`。答复、文件位置和错误留在子会话，不通知、不唤醒、也不静默写入主会话。忙时输入沿用原生队列；停止只影响当前轮，已完成的工作和队列保留，由你决定继续还是撤回。
+
+### 5. 从主会话 `@` 只读回查
+
+主会话输入 `@`，从“对话”分组顶部选中已有的子会话，可以附带查询范围再发送。发送后只读读取该子会话已有问答和证据，不启动 `agy`、不增加轮次；查询结果此时才进入主会话上下文。
+
+![主会话通过 @ 只读查询 Antigravity standby 子会话](https://raw.githubusercontent.com/americano-h/dsh-antigravity-standby/main/docs/screenshots/antigravity/04-mention-lookup.png)
+
+### 6. 原生交互：卡片、侧栏、队列、停止、调用树
+
+委派卡片、侧边子会话、输入栏、消息队列、停止和续接都沿用 DSH 自身的控件、主题、状态和尺寸。启用 Better Sidebar 后，调用树里只有绑定本插件的子卡显示独立的透明图标；节点详情提供“查看转录”和“在主窗口打开 / 在侧边栏打开”。普通子代理和工作流节点保持原样。
+
+![Better Sidebar 中的 Antigravity standby 调用树](https://raw.githubusercontent.com/americano-h/dsh-antigravity-standby/main/docs/screenshots/antigravity/05-call-tree.png)
+
+### 7. 权限与工作区
+
+工作目录继承主会话，默认可写，但受宿主实际授权限制。你明确要求“只读”时，它作为本轮约束传给 `agy`。审批由你本人决定；后端无法进行交互审批时会明确拒绝并说明原因，不会静默绕过或重发。停止只结束当前轮；跨父会话、跨工作区或跨 Profile 的读取与投递会被拒绝。
+
+### 8. 模型与设置页
+
+在 **设置 → Antigravity Standby** 管理启用开关、模型目录、默认模型、默认推理强度、`agy` 可执行文件路径、最大并发进程数和自动唤醒预算。模型目录要求填写唯一的模型 ID 与显示名称，支持编辑、删除、拖动排序和键盘上下移动。子会话输入栏只保留 Antigravity 模型选择和原生发送/停止，不显示附件、权限切换和宿主模型菜单。
+
+模型按“子会话显式选择 → 插件默认 → 本机 CLI 配置”解析；目录为空时，默认模型和子会话菜单都只显示“沿用 CLI 配置”。排队消息在入队时固定选择，之后改设置不会影响已排队项。
+
+![Antigravity Standby 设置页的模型目录](https://raw.githubusercontent.com/americano-h/dsh-antigravity-standby/main/docs/screenshots/antigravity/06-settings-models.png)
+
+### 9. 八种界面语言
+
+界面跟随 DSH 通用语言设置，支持中文、英语、德语、西班牙语、法语、日语、葡萄牙语和俄语。模型显示名和固定委派前缀保留原文。禁用插件后暂停新投递，历史记录仍可查看。
+
+## Antigravity Standby 的特性
+
+### 1. 官方 ACP 通道，而不是无头 print 模式
+
+插件调用本机未修改的官方 `agy acp --sandbox`，使用 JSON-RPC 2.0 over stdio。M0 实测显示，`agy --print --input-format stream-json` 在无头模式下存在多个问题：`--mode plan` 失效、受限工具被自动拒权并返回空响应、`--model` 与 `--effort` 参数冲突，以及无效会话被静默新建。ACP 通道直接提供 `session/new`、`session/resume`、`session/set_model`、`session/set_config_option`、`session/set_mode`、`session/request_permission`、`session/cancel` 和真实 `usage`。
+
+### 2. 一个子会话，一个 `conversationId`
+
+首轮建立会话并持久化 `conversationId`；后续轮次和跨重启恢复都用同一 ID 续接。换模型或调整推理强度时，插件在轮间平滑关闭旧进程，再用新参数恢复同一会话，不丢对话上下文。无法确认投递、会话丢失或权限改变时会明确提示，由你决定下一步，而不是擅自重发。
+
+### 3. 只读轮次的双重防护
+
+- 单轮明确要求只读时，同时启用 ACP `plan` 模式和 `ApprovalBroker` 无条件拒批。
+- 默认绝不开启 `--dangerously-skip-permissions`。
+- 需要审批的写入、网络、git 写入和破坏性操作由你决定；无法交互审批时明确拒绝并说明原因。
+
+### 4. 推理档位与并发控制
+
+- 推理强度对齐 `agy` 的 `low`、`medium`、`high`、`xhigh`、`max`，也可选择“沿用 CLI 配置”。
+- 最大并发进程数可设为 1–5，默认 3；自动唤醒预算 0–100，默认 5。
+- 模型目录支持多个条目，按显示名称选择，提交给 CLI 的是模型 ID。
+
+### 5. 进程树回收
+
+释放连接时先关闭 `stdin`，让 `agy` 及其内置 Language Server 优雅退出，再回收完整进程树。实测残留进程数为 0。停止、归档、重载或 DSH 退出都走同一回收路径。
+
+### 6. 与家族其他后端并存
+
+同一个 Profile 可以同时安装 Codex 与 Antigravity。两者使用独立的配置（`antigravity-standby.config.json`）、存储（`plugin-data/antigravity-standby/`）、工具前缀（`outsiders_standby_antigravity_`）、Remote 命名空间（`antigravityStandby`）、Child UUID 前缀和图标；`@` 菜单各有一项，侧栏灰色后端名和调用树图标互不干扰。
+
+### 7. 适用与不适用
+
+- 适合需要明确沙箱边界、只读审查、进程可回收的多轮任务。
+- 适合已经在使用 `agy`、希望把它的模型和推理档位带进 DSH 委派流的用户。
+- 不适合把 CLI 当作无状态的一次性命令执行器。
+- 不适合在 DSH 退出后仍需持续运行的后台任务。
+
+## 安装
+
+### 前置条件
+
+- macOS。
+- DSH `0.2.3-alpha.2`。
+- 本机已安装官方 `agy` CLI，版本不低于 `1.5.18`，并完成登录：
 
 ```sh
-dsh plugin --profile web add dsh-antigravity-standby@0.1.0 --registry=https://registry.npmjs.org
+agy --version
+agy acp --login
 ```
 
-You can also download the [prebuilt package](https://github.com/americano-h/dsh-antigravity-standby/releases/download/v0.1.0/dsh-antigravity-standby-0.1.0.tgz). Keep it in a fixed location and install it using its absolute path:
+- 从源码构建时，使用 [package.json](package.json) 要求的 Node.js 版本。
+
+### 方式一：从 npm 安装
+
+在 DSH 的「插件 → 添加插件」中输入 `dsh-antigravity-standby`，或使用命令行：
 
 ```sh
-dsh plugin --profile web add /absolute/path/to/dsh-antigravity-standby-0.1.0.tgz
+dsh plugin --profile web add dsh-antigravity-standby@0.1.1 --registry=https://registry.npmjs.org
 ```
 
-To build and install from a source checkout:
+### 方式二：预编译安装包
+
+下载 [v0.1.1 预编译安装包](https://github.com/americano-h/dsh-antigravity-standby/releases/download/v0.1.1/dsh-antigravity-standby-0.1.1.tgz)，或使用仓库内的 `deploy/dsh-antigravity-standby-0.1.1.tgz`。请把安装包保存在固定路径，并使用绝对路径安装：
+
+```sh
+dsh plugin --profile web add /absolute/path/to/dsh-antigravity-standby-0.1.1.tgz
+```
+
+仓库克隆方式：
+
+```sh
+git clone https://github.com/americano-h/dsh-antigravity-standby.git
+cd dsh-antigravity-standby
+dsh plugin --profile web add "$PWD/deploy/dsh-antigravity-standby-0.1.1.tgz"
+```
+
+### 方式三：从源码构建安装
 
 ```sh
 pnpm install --frozen-lockfile
@@ -29,21 +167,47 @@ npm run check
 npm run install:web
 ```
 
-`npm run check` generates the Typert bindings, typechecks, builds the host and Web client, and runs the automated suite when the local test files are present.
+`npm run check` 会生成绑定、检查类型并构建宿主端与 Web 客户端；本地存在测试文件时也会运行自动化测试。`install:web` 只安装到隔离的 `web` Profile。
 
-## Usage and Configuration
+### 安装后验证
 
-- **Delegation & Resumption**:
-  - Select **Antigravity standby** from the main `@` menu (serialized on send as `[Delegate to Antigravity Standby]`). A bound native continuable child (`a97164a7-a971-8*` UUID v8 prefix) bridges turns to `agy acp --sandbox` on the same `conversationId`.
-  - Direct follow-ups inside the child stay local without waking the parent. Reference the child from the top of the Conversations section in `@` (labeled with gray `Antigravity` text) for zero-turn read-only context lookup.
-- **Models & Settings**:
-  - Configure under **Settings → Antigravity Standby**: enable toggle, model catalog (unique model ID and display name, reorderable and removable), default model, default reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`), `agy` CLI path, max concurrent processes (1–5), and automatic wake budget.
-  - When the catalog is empty, both the default model dropdown and child composer picker show only **Inherit CLI settings**. Per-child model overrides switch dynamically on the same Antigravity session.
+1. 打开 **设置 → Antigravity Standby**，确认插件已启用；若 DSH 找不到 CLI，填写 `agy` 的绝对路径。
+2. 在主会话选择 **@Antigravity standby**，发送“请只读计算 19 + 22，不修改文件”。主会话应收到 **41**。
+3. 打开子会话，追问“再加 9”，应答复 **50**。回到主会话，用 `@` 引用该子会话，可以只读查询已有结果。
+4. 在 **模型目录** 添加模型 ID 与显示名称并保存，即可设为插件默认，或在子会话中单独选择。
 
-## Key Technical Decisions vs. Codex Standby
+### 升级与卸载
 
-- **Official `agy acp --sandbox` over `stream-json`**: Live M0 testing on `agy 1.5.18` showed that `--print --input-format stream-json` ignores `--mode plan` when `--disable-slash-commands` is set, auto-denies gated tools with an empty response, errors on suffixed `--model` + `--effort` combinations, and silently creates new sessions for missing conversation IDs. `agy acp --sandbox` (official JSON-RPC 2.0 over stdio) natively supports `session/new`, `session/resume` (explicit `-32603` on missing session), in-process `session/set_model` / `session/set_config_option` / `session/set_mode`, interactive `session/request_permission`, lossless `session/cancel`, and real `usage` token metrics.
-- **Sandbox Safety & Process Tree Cleanup**: `--dangerously-skip-permissions` is never enabled by default. Read-only turns combine ACP `plan` mode with unconditional `ApprovalBroker` denial; `dispose()` closes `stdin` first so `agy` cleanly exits its embedded Language Server (`delta = 0` leaked processes).
-- **Side-by-Side Coexistence with `dsh-codex-standby`**: Isolated config (`antigravity-standby.config.json`), store (`plugin-data/antigravity-standby/`), tool prefix (`outsiders_standby_antigravity_`), Typert Remote namespace (`antigravityStandby`), provider-scoped `notifySettlement` chaining, and coordinated `@` conversation menu / Better Sidebar graph decoration.
+升级时把新包安装到同一个 Profile。卸载：
 
-The GitHub repository contains the source, build scripts, and issue tracker. [dsh-antigravity-standby](https://github.com/americano-h/dsh-antigravity-standby)
+```sh
+dsh plugin --profile web remove dsh-antigravity-standby
+```
+
+其中 `web` 按实际 Profile 替换。
+
+## DSH 版本适配
+
+| 项目 | 要求 |
+| --- | --- |
+| DSH | `0.2.3-alpha.2`（唯一验证基线） |
+| Node.js | `^24.22.3 || >=25.0.0`（源码构建与检查） |
+| Antigravity CLI | 本机官方 `agy >= 1.5.18`，并已登录；可在设置页指定绝对路径 |
+| 平台 | macOS；DSH Web 实测 |
+| 插件版本 | `0.1.1` |
+
+当前包只声明 DSH `0.2.3-alpha.2`，未列出的版本不保证可用。升级 DSH 后，先按“安装后验证”跑一遍委派、续问和 `@` 回查，再用于正式任务。
+
+## 已知限制
+
+- 需要本机 `agy` 保持可用并已登录；认证、额度和模型可用性由 Antigravity 侧决定。
+- 目前只在 macOS 的 DSH Web 上完成交互验证，Desktop 与其他平台未纳入验证范围。
+- DSH 退出后不会继续运行 CLI 轮次；不提供托管服务、多机同步或接管 DSH 之外的 Antigravity 会话。
+- `agy` 的对话历史由本机 CLI 保存；清理本地数据会导致旧子会话无法续接。
+- 插件版本 `0.1.1` 只面向隔离 Web Profile；开发版内容不应写入 Desktop Profile。
+
+## 反馈与链接
+
+- [GitHub 仓库](https://github.com/americano-h/dsh-antigravity-standby)
+- [问题反馈](https://github.com/americano-h/dsh-antigravity-standby/issues)
+- 源码、构建脚本、宿主配置、语言文件和依赖锁文件都在仓库中。
