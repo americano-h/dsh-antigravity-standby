@@ -1,6 +1,6 @@
 # DSH Antigravity Standby
 
-[English](README-en.md) · 版本 `0.1.1` · DSH Standby 系列
+[English](README-en.md) · 当前源码 `0.1.3` · [版本记录](CHANGELOG.md) · DSH Standby 系列
 
 DSH Antigravity Standby 把 DeepSeek Harness 的委派流接到本机官方 Antigravity CLI（`agy`）。主会话照常讨论和分工，执行交给 Antigravity，结果回到原生可续接子会话；下次打开同一子会话，继续原来的 `conversationId`。
 
@@ -55,6 +55,8 @@ DSH Antigravity Standby 把 DeepSeek Harness 的委派流接到本机官方 Anti
 
 直接在子会话里追问，会续接同一个 `conversationId`。答复、文件位置和错误留在子会话，不通知、不唤醒、也不静默写入主会话。忙时输入沿用原生队列；停止只影响当前轮，已完成的工作和队列保留，由你决定继续还是撤回。
 
+从 `0.1.2` 起，单个工具失败会记入本轮执行记录。Antigravity 后续给出回答时，该轮仍可正常完成。如果 agy 只返回已知的上游 404 提示，该轮显示为失败，错误码为 `AGY_UPSTREAM_NOT_FOUND`。已收到的正文、用量和原会话可继续查看，原请求不会自动重发。
+
 ### 5. 从主会话 `@` 只读回查
 
 主会话输入 `@`，从“对话”分组顶部选中已有的子会话，可以附带查询范围再发送。发送后只读读取该子会话已有问答和证据，不启动 `agy`、不增加轮次；查询结果此时才进入主会话上下文。
@@ -69,11 +71,17 @@ DSH Antigravity Standby 把 DeepSeek Harness 的委派流接到本机官方 Anti
 
 ### 7. 权限与工作区
 
-工作目录继承主会话，默认可写，但受宿主实际授权限制。你明确要求“只读”时，它作为本轮约束传给 `agy`。审批由你本人决定；后端无法进行交互审批时会明确拒绝并说明原因，不会静默绕过或重发。停止只结束当前轮；跨父会话、跨工作区或跨 Profile 的读取与投递会被拒绝。
+子会话默认继承主会话的 DSH 权限。子会话输入栏左下角可以选择「仅可查看」「工作区域内修改」「完全权限」或「自动审查权限」，也可以恢复继承。选项作用于该原生子会话，后续轮次按最新设置处理。自动审查权限取决于 DSH 是否启用了对应的权限预设。
+
+当 `agy` 请求当前权限范围无法自动处理的操作时，主会话和该子会话的输入栏上方同时显示审批卡片。卡片保留 CLI 提供的选项名称和顺序。任一端先提交后，另一端的同一张卡片随即消失。明确只读的单轮使用 `Plan`，并拒绝写入和执行类的审批请求。
+
+当审批被拒后 agy 提前结束且没有返回正文，插件会在原会话中用 `Plan` 补问一次已有结果。补问仍空时，本轮回报 `AGY_PERMISSION_DENIED`。普通空结果继续使用 `EMPTY_FINAL_OUTPUT`。
 
 ### 8. 模型与设置页
 
-在 **设置 → Antigravity Standby** 管理启用开关、模型目录、默认模型、默认推理强度、`agy` 可执行文件路径、最大并发进程数和自动唤醒预算。模型目录要求填写唯一的模型 ID 与显示名称，支持编辑、删除、拖动排序和键盘上下移动。子会话输入栏只保留 Antigravity 模型选择和原生发送/停止，不显示附件、权限切换和宿主模型菜单。
+在 **设置 → Antigravity Standby** 管理启用开关、模型目录、默认模型、默认推理强度、`agy` 可执行文件路径、最大并发进程数和自动唤醒预算。模型目录要求填写唯一的模型 ID 与显示名称，支持编辑、删除、拖动排序和键盘上下移动。子会话输入栏右下角提供 Antigravity 模型选择，左下角提供子会话权限选择。
+
+**Antigravity CLI 执行模式**用于后续轮次，可选 `Default`、`Accept Edits`（默认）、`Auto` 和 `Plan`。`Auto` 依赖当前 CLI 会话支持，由 agy 自行审批部分操作。已验证的 ACP 模式列表没有 Turbo，插件始终以 `agy acp --sandbox` 启动。DSH 子会话权限处理的是 CLI 提交给宿主的审批请求。 [Google CLI 模式](https://antigravity.google/docs/cli/modes)
 
 模型按“子会话显式选择 → 插件默认 → 本机 CLI 配置”解析；目录为空时，默认模型和子会话菜单都只显示“沿用 CLI 配置”。排队消息在入队时固定选择，之后改设置不会影响已排队项。
 
@@ -91,13 +99,12 @@ DSH Antigravity Standby 把 DeepSeek Harness 的委派流接到本机官方 Anti
 
 ### 2. 一个子会话，一个 `conversationId`
 
-首轮建立会话并持久化 `conversationId`；后续轮次和跨重启恢复都用同一 ID 续接。换模型或调整推理强度时，插件在轮间平滑关闭旧进程，再用新参数恢复同一会话，不丢对话上下文。无法确认投递、会话丢失或权限改变时会明确提示，由你决定下一步，而不是擅自重发。
+首轮建立会话并持久化 `conversationId`；后续轮次和跨重启恢复都用同一 ID 续接。模型和推理强度在同一个 ACP 会话内按轮切换。无法确认投递、会话丢失或权限改变时会明确提示，由你决定下一步，而不是擅自重发。
 
 ### 3. 只读轮次的双重防护
 
-- 单轮明确要求只读时，同时启用 ACP `plan` 模式和 `ApprovalBroker` 无条件拒批。
-- 默认绝不开启 `--dangerously-skip-permissions`。
-- 需要审批的写入、网络、git 写入和破坏性操作由你决定；无法交互审批时明确拒绝并说明原因。
+- 明确只读的任务同时使用 ACP `plan` 和插件侧的审批校验。
+- 写入与执行请求按轮次约束和子会话权限处理。需要用户选择的请求会出现在主、子会话。
 
 ### 4. 推理档位与并发控制
 
@@ -137,18 +144,18 @@ agy acp --login
 
 ### 方式一：从 npm 安装
 
-在 DSH 的「插件 → 添加插件」中输入 `dsh-antigravity-standby`，或使用命令行：
+以下命令安装 `0.1.3`。在 DSH 的「插件 → 添加插件」中输入 `dsh-antigravity-standby`，或使用以下命令。
 
 ```sh
-dsh plugin --profile web add dsh-antigravity-standby@0.1.1 --registry=https://registry.npmjs.org
+dsh plugin --profile web add dsh-antigravity-standby@0.1.3 --registry=https://registry.npmjs.org
 ```
 
 ### 方式二：预编译安装包
 
-下载 [v0.1.1 预编译安装包](https://github.com/americano-h/dsh-antigravity-standby/releases/download/v0.1.1/dsh-antigravity-standby-0.1.1.tgz)，或使用仓库内的 `deploy/dsh-antigravity-standby-0.1.1.tgz`。请把安装包保存在固定路径，并使用绝对路径安装：
+下载 [v0.1.3 预编译安装包](https://raw.githubusercontent.com/americano-h/dsh-antigravity-standby/v0.1.3/deploy/dsh-antigravity-standby-0.1.3.tgz)，或使用仓库内的 `deploy/dsh-antigravity-standby-0.1.3.tgz`。请把安装包保存在固定路径，并使用绝对路径安装：
 
 ```sh
-dsh plugin --profile web add /absolute/path/to/dsh-antigravity-standby-0.1.1.tgz
+dsh plugin --profile web add /absolute/path/to/dsh-antigravity-standby-0.1.3.tgz
 ```
 
 仓库克隆方式：
@@ -156,10 +163,12 @@ dsh plugin --profile web add /absolute/path/to/dsh-antigravity-standby-0.1.1.tgz
 ```sh
 git clone https://github.com/americano-h/dsh-antigravity-standby.git
 cd dsh-antigravity-standby
-dsh plugin --profile web add "$PWD/deploy/dsh-antigravity-standby-0.1.1.tgz"
+dsh plugin --profile web add "$PWD/deploy/dsh-antigravity-standby-0.1.3.tgz"
 ```
 
 ### 方式三：从源码构建安装
+
+以下命令构建并安装当前源码版本 `0.1.3`。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -174,7 +183,8 @@ npm run install:web
 1. 打开 **设置 → Antigravity Standby**，确认插件已启用；若 DSH 找不到 CLI，填写 `agy` 的绝对路径。
 2. 在主会话选择 **@Antigravity standby**，发送“请只读计算 19 + 22，不修改文件”。主会话应收到 **41**。
 3. 打开子会话，追问“再加 9”，应答复 **50**。回到主会话，用 `@` 引用该子会话，可以只读查询已有结果。
-4. 在 **模型目录** 添加模型 ID 与显示名称并保存，即可设为插件默认，或在子会话中单独选择。
+4. 在子会话切换权限，核对左下权限与右下模型。触发待审批请求时，确认主、子会话出现相同选项且只需答复一次。
+5. 在 **模型目录** 添加模型 ID 与显示名称并保存，即可设为插件默认，或在子会话中单独选择。
 
 ### 升级与卸载
 
@@ -194,7 +204,7 @@ dsh plugin --profile web remove dsh-antigravity-standby
 | Node.js | `^24.22.3 || >=25.0.0`（源码构建与检查） |
 | Antigravity CLI | 本机官方 `agy >= 1.5.18`，并已登录；可在设置页指定绝对路径 |
 | 平台 | macOS；DSH Web 实测 |
-| 插件版本 | `0.1.1` |
+| 插件版本 | `0.1.3` |
 
 当前包只声明 DSH `0.2.3-alpha.2`，未列出的版本不保证可用。升级 DSH 后，先按“安装后验证”跑一遍委派、续问和 `@` 回查，再用于正式任务。
 
@@ -204,7 +214,7 @@ dsh plugin --profile web remove dsh-antigravity-standby
 - 目前只在 macOS 的 DSH Web 上完成交互验证，Desktop 与其他平台未纳入验证范围。
 - DSH 退出后不会继续运行 CLI 轮次；不提供托管服务、多机同步或接管 DSH 之外的 Antigravity 会话。
 - `agy` 的对话历史由本机 CLI 保存；清理本地数据会导致旧子会话无法续接。
-- 插件版本 `0.1.1` 只面向隔离 Web Profile；开发版内容不应写入 Desktop Profile。
+- 按隔离 Web Profile 验证和安装。开发版内容不应写入 Desktop Profile。
 
 ## 反馈与链接
 

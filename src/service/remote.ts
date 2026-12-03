@@ -6,8 +6,8 @@ import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typer
 import type {} from '@deepseek-ai/dsh-client-connection'
 import { z } from 'zod'
 import { SettingsInput, type ProfileSettings } from '../config.ts'
-import type { ChildModelOptions, StandbySettings, StandbySettingsInput } from '../types.ts'
-import type { StandbyHost } from '../host/adapter.ts'
+import { childPermissions, type ChildModelOptions, type ChildPermission, type ChildPermissionOptions, type PendingApproval, type StandbySettings, type StandbySettingsInput } from '../types.ts'
+import { applyNativePermission, nativePermission, nativePermissions, type StandbyHost } from '../host/adapter.ts'
 import type { StandbyService } from './standby-service.ts'
 import type { WireEventFrame, WireEventPage, JsonValue, WireOutputPage, ParentIdentity, WireStandbyList, WireStandbySnapshot, WireWriteReceipt } from '../types.ts'
 
@@ -37,7 +37,7 @@ function validate<T>(schema: z.ZodType<T>, value: unknown): T {
 
 /** @typert service antigravityStandby */
 export class AntigravityStandby extends TypertRemoteService {
-  static inject = ['connection', 'antigravityStandbyService', 'antigravityStandbyHost', 'antigravityStandbySettings']
+  static inject = ['connection', 'agents', 'subagents', 'antigravityStandbyService', 'antigravityStandbyHost', 'antigravityStandbySettings']
   constructor(ctx: Context) { super(ctx, 'antigravityStandby', { namespace: 'antigravityStandby' }) }
   private get service(): StandbyService { return this.ctx.antigravityStandbyService }
   private get host(): StandbyHost { return this.ctx.antigravityStandbyHost }
@@ -58,7 +58,7 @@ export class AntigravityStandby extends TypertRemoteService {
     return readChild(this.ctx, agent, validate(id, childId))
   }
 
-  private async verifyModelChild(agent: Agent, childId: string) {
+  private async verifyChild(agent: Agent, childId: string) {
     await this.parent(agent)
     if (!(await children(this.ctx, agent)).some(row => row.id === childId && row.antigravity)) {
       throw new RemoteError('gateway/bad-request', 'Unknown Antigravity standby child.', {})
@@ -67,14 +67,49 @@ export class AntigravityStandby extends TypertRemoteService {
 
   @Remote
   async childModel(agent: Agent, childId: string): Promise<ChildModelOptions> {
-    await this.verifyModelChild(agent, childId)
+    await this.verifyChild(agent, childId)
     return this.ctx.antigravityStandbySettings.options(agent.id, childId)
   }
 
   @Remote
   async selectChildModel(agent: Agent, childId: string, model: string | null): Promise<ChildModelOptions> {
-    await this.verifyModelChild(agent, childId)
+    await this.verifyChild(agent, childId)
     return this.ctx.antigravityStandbySettings.select(agent.id, childId, validate(id.nullable(), model))
+  }
+
+  private permissionOptions(agent: Agent, childId: string): ChildPermissionOptions {
+    return {
+      inherited: nativePermission(agent), available: nativePermissions(agent),
+      selected: this.ctx.antigravityStandbySettings.permission(agent.id, childId),
+    }
+  }
+
+  @Remote
+  async childPermission(agent: Agent, childId: string): Promise<ChildPermissionOptions> {
+    await this.verifyChild(agent, validate(id, childId))
+    return this.permissionOptions(agent, childId)
+  }
+
+  @Remote
+  async selectChildPermission(agent: Agent, childId: string, permission: ChildPermission | null): Promise<ChildPermissionOptions> {
+    await this.verifyChild(agent, validate(id, childId))
+    const preset = validate(z.enum(childPermissions).nullable(), permission)
+    if (preset && !nativePermissions(agent).includes(preset)) {
+      throw new RemoteError('gateway/bad-request', 'The host permission preset is unavailable.', {})
+    }
+    await this.ctx.antigravityStandbySettings.selectPermission(agent.id, childId, preset)
+    const child = this.ctx.agents.get(childId as Agent['id'])
+    if (child?.session.header.parentSession === agent.id) applyNativePermission(child, preset ?? nativePermission(agent))
+    return this.permissionOptions(agent, childId)
+  }
+
+  @Remote({ mode: 'stream' })
+  async *watchApprovals(agent: Agent, childId: string | null, signal: AbortSignal): AsyncIterable<PendingApproval[]> {
+    const parent = await this.parent(agent)
+    const child = validate(id.nullable(), childId)
+    if (child !== null) await this.verifyChild(agent, child)
+    signal.throwIfAborted()
+    yield* this.service.watchApprovals(parent, child ?? undefined, signal)
   }
 
   @Remote

@@ -1,6 +1,6 @@
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { StandbyRepository } from '../persistence/repository.ts'
-import { normalizeItem, normalizeTurn, protocolObject, protocolString, type NormalizedItem, type NormalizedTurn } from '../protocol/adapter.ts'
+import { acpTurnFailureMessages, normalizeItem, normalizeTurn, protocolObject, protocolString, type NormalizedItem, type NormalizedTurn } from '../protocol/adapter.ts'
 import type { CommitInput, JsonValue, OutputItem, StandbyDocument, TurnId, TurnOutcome } from '../types.ts'
 
 type Repository = Pick<StandbyRepository, 'get' | 'commit'>
@@ -15,7 +15,8 @@ const invalid = () => new RemoteError('antigravityStandby/PROTOCOL_UNSUPPORTED',
 function turnFailureCode(error: unknown): string {
   if (!error || typeof error !== 'object') return 'AGY_TURN_FAILED'
   const raw = error as Record<string, unknown>
-  if (raw.code === -32000 || (typeof raw.message === 'string' && /auth/i.test(raw.message))) return 'AUTH_REQUIRED'
+  if (typeof raw.code === 'string' && Object.hasOwn(acpTurnFailureMessages, raw.code)) return raw.code
+  if (raw.code === -32000 || raw.code === 'antigravityStandby/AUTH_REQUIRED' || (typeof raw.message === 'string' && /auth/i.test(raw.message))) return 'AUTH_REQUIRED'
   if (typeof raw.message === 'string' && /model/i.test(raw.message) && /not found|unavailable|invalid/i.test(raw.message)) return 'MODEL_UNAVAILABLE'
   return 'AGY_TURN_FAILED'
 }
@@ -236,19 +237,33 @@ export class EventProjector {
     const persistedFinals = candidates.filter(value => value.phase === 'final_answer' && value.text.trim())
     const persistedFallback = candidates.filter(value => value.phase === null && value.text.trim())
     const selected = finals.at(-1) ?? persistedFinals.at(-1) ?? fallback.at(-1) ?? persistedFallback.at(-1)
+    const emptyOutput = !selected && turn.status === 'completed'
+    const errorCode = turn.status === 'failed' ? turnFailureCode(turn.error) : emptyOutput ? 'EMPTY_FINAL_OUTPUT' : null
+    const errorText = errorCode === 'EMPTY_FINAL_OUTPUT'
+      ? 'Antigravity ended the turn without returning an answer. Continue in this conversation to request a summary of the work so far.'
+      : errorCode && (Object.hasOwn(acpTurnFailureMessages, errorCode)
+        ? acpTurnFailureMessages[errorCode as keyof typeof acpTurnFailureMessages]
+        : 'Antigravity could not finish this turn.')
     const outcome: TurnOutcome = {
       turnId: turn.id as TurnId,
-      status: turn.status as TurnOutcome['status'],
-      text: selected?.text ?? '',
-      partial: turn.status !== 'completed',
+      status: emptyOutput ? 'failed' : turn.status as TurnOutcome['status'],
+      text: selected?.text ?? errorText ?? '',
+      partial: !!selected && turn.status !== 'completed',
       selection: selected ? selected.phase === 'final_answer' ? 'final_answer' : 'latest_null_phase' : 'empty',
-      errorCode: turn.status === 'failed' ? turnFailureCode(turn.error) : !selected && turn.status === 'completed' ? 'EMPTY_FINAL_OUTPUT' : null,
+      errorCode,
       completedAt: new Date().toISOString(),
       ...(turn.usage ? { usage: turn.usage } : {}),
     }
     const revision = current.record.revision + 1
+    const handledApprovals = turn.promptAcknowledged && !recovered ? current.approvals.filter(value =>
+      value.turnId === turn.id && value.generation === generation && value.state === 'reply_prepared',
+    ) : []
     await this.repo.commit(agentId, {
       facts: [
+        ...handledApprovals.map(approval => ({ type: 'approval.changed' as const, approvalId: approval.approvalId, state: 'resolved' as const })),
+        ...current.intents.filter(intent => intent.kind === 'approval.reply' && intent.state === 'prepared' &&
+          handledApprovals.some(approval => approval.approvalId === intent.approvalId))
+          .map(intent => ({ type: 'intent.settled' as const, operationId: intent.operationId, state: 'confirmed' as const })),
         ...current.messages.filter(value => value.agyTurnId === turn.id && ['submitted', 'steered', 'dispatch_prepared'].includes(value.state)).map(value => ({ type: 'message.delivery' as const, messageId: value.messageId, state: outcome.status === 'completed' ? 'completed' as const : outcome.status === 'failed' ? 'failed' as const : 'cancelled' as const })),
         { type: 'execution.changed', execution: current.record.execution === 'recovery_required' || current.record.execution === 'unavailable' ? current.record.execution : current.intents.some(intent => intent.state === 'unknown') ? 'recovery_required' : current.record.execution === 'stopping' && current.intents.some(intent => intent.state === 'prepared') ? 'stopping' : outcome.status !== 'completed' || current.record.queuePaused ? 'paused' : 'idle', activeTurnId: null, queuePaused: outcome.status !== 'completed' || current.record.queuePaused },
         { type: 'turn.terminal', outcome, notification: { completionId: `${agentId}:${turn.id}:${revision}`, turnId: outcome.turnId, terminalRevision: revision, autoReport: !recovered && !current.record.nativeChild, state: 'pending', createdAt: outcome.completedAt } },

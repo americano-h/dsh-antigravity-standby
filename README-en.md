@@ -1,6 +1,6 @@
 # DSH Antigravity Standby
 
-[简体中文](README.md) · Version `0.1.1` · Part of the DSH Standby family
+[简体中文](README.md) · Current source `0.1.3` · [Changelog](CHANGELOG.md) · Part of the DSH Standby family
 
 DSH Antigravity Standby connects DeepSeek Harness delegation to the local official Antigravity CLI (`agy`). You keep planning in the main conversation; Antigravity executes the task, and the result returns to a native resumable child conversation. When you reopen that child, it continues the same `conversationId`.
 
@@ -55,6 +55,8 @@ When a parent-initiated round finishes, the result returns to the parent convers
 
 A follow-up typed in the child resumes the same `conversationId`. The answer, file locations, and errors stay in the child; they do not notify, wake, or silently write to the parent. While the child is busy, input uses the native queue. Stopping affects only the current round; completed work and the queue remain for you to continue or withdraw.
 
+Starting in `0.1.2`, Standby records individual tool failures in the turn history. The turn can still complete if Antigravity goes on to deliver an answer. When agy returns only the known upstream 404 warning, the turn fails with `AGY_UPSTREAM_NOT_FOUND`. Any partial answer and reported usage stay available in the original conversation. Standby does not automatically resend the request.
+
 ### 5. Read-only lookup from the parent with `@`
 
 Type `@` in the parent and select an existing child from the top of the "Conversations" group. You may add a lookup scope before sending. The parent then reads the child's existing answers and evidence without starting `agy` or adding a turn. The result enters the parent context only at that point.
@@ -69,15 +71,21 @@ Delegation cards, the side child conversation, input, message queue, stop, and r
 
 ### 7. Permissions and workspace
 
-The working directory is inherited from the parent and is writable by default, subject to the host's actual authorization. An explicit read-only instruction is passed to `agy` as a constraint for the round. You decide approvals; when the backend cannot ask interactively, it refuses and explains instead of bypassing silently or resending. Stopping ends the current round only. Reads and deliveries across parents, workspaces, or profiles are rejected.
+Child sessions inherit the main conversation’s DSH permission preset. Use the bottom-left selector in a child composer to choose Read only, Workspace write, Full access, or Auto review, or switch back to inheritance. The choice persists for that native child. Auto review requires the corresponding DSH preset to be available.
+
+When agy sends a request that the current permission cannot grant automatically, a card appears above the composer in both conversations. It preserves the CLI’s choice labels and order. The first answer resolves the same card in both places. An explicitly read-only turn uses Plan and rejects permission requests to write files or run commands.
+
+When a refused permission ends the agy turn with no answer, Standby asks once in the same session for a Plan-mode summary. If that still produces no text, the turn reports `AGY_PERMISSION_DENIED`. Other empty turns continue to report `EMPTY_FINAL_OUTPUT`.
 
 ### 8. Models and settings
 
-Under **Settings → Antigravity Standby**, manage the enable switch, model catalog, default model, default reasoning effort, `agy` executable path, maximum concurrent processes, and automatic wake budget. A catalog entry needs a unique model ID and a display name; entries can be edited, deleted, reordered by drag, or moved with the keyboard. The child composer keeps only the Antigravity model picker and native send/stop controls; attachment, permission switching, and the host model menu are hidden.
+Under **Settings → Antigravity Standby**, manage the enable switch, model catalog, default model, default reasoning effort, `agy` executable path, maximum concurrent processes, and automatic wake budget. A catalog entry needs a unique model ID and a display name; entries can be edited, deleted, reordered by drag, or moved with the keyboard.
 
 Models resolve as "child override → plugin default → local CLI configuration". When the catalog is empty, both the default-model dropdown and the child picker show only **Use CLI configuration**. A queued message fixes its choice when it enters the queue, so later settings changes do not affect it.
 
 ![Model catalog in Antigravity Standby settings](https://raw.githubusercontent.com/americano-h/dsh-antigravity-standby/main/docs/screenshots/antigravity/06-settings-models.png)
+
+The child composer places permissions on the left and the Antigravity model picker on the right. **Antigravity CLI execution mode** for subsequent turns offers Default, Accept Edits (the initial setting), Auto, and Plan. Auto lets agy decide some approvals and depends on CLI session availability. The verified ACP mode list excludes Turbo. Standby launches agy with its terminal sandbox and applies the DSH child’s preset to approval requests that reach the host. [Google CLI modes](https://antigravity.google/docs/cli/modes)
 
 ### 9. Eight interface languages
 
@@ -91,13 +99,12 @@ The plugin calls the local unmodified official `agy acp --sandbox` over JSON-RPC
 
 ### 2. One child, one `conversationId`
 
-The first round creates a session and persists its `conversationId`; later rounds and restart recovery resume the same ID. When the model or reasoning effort changes, the plugin gracefully stops the old process between rounds and resumes the same session with the new parameters, preserving the conversation. If delivery cannot be confirmed, the session is missing, or permissions change, the plugin says so and lets you decide instead of resending on its own.
+The first round creates a session and persists its `conversationId`; later rounds and restart recovery resume the same ID. Model and reasoning changes take effect between turns within the existing ACP session. If delivery cannot be confirmed, the session is missing, or permissions change, the plugin says so and lets you decide instead of resending on its own.
 
-### 3. Two layers of read-only protection
+### 3. Read-only turns
 
-- For a round explicitly marked read-only, ACP `plan` mode and unconditional `ApprovalBroker` denial are both enabled.
-- `--dangerously-skip-permissions` is never enabled by default.
-- Writes, network access, git operations, and destructive actions that need approval are left to you; when interactive approval is unavailable, the plugin refuses and explains.
+- Explicitly read-only tasks use ACP Plan mode and a second check in Standby’s approval handling.
+- Requests that need a user decision appear in both the main and child conversations.
 
 ### 4. Reasoning levels and concurrency
 
@@ -137,18 +144,18 @@ agy acp --login
 
 ### Option 1: install from npm
 
-Enter `dsh-antigravity-standby` under **Plugins → Add plugin** in DSH, or run:
+The command below installs `0.1.3`. Enter `dsh-antigravity-standby` under **Plugins → Add plugin** in DSH, or run the following command.
 
 ```sh
-dsh plugin --profile web add dsh-antigravity-standby@0.1.1 --registry=https://registry.npmjs.org
+dsh plugin --profile web add dsh-antigravity-standby@0.1.3 --registry=https://registry.npmjs.org
 ```
 
 ### Option 2: install a prebuilt bundle
 
-Download the [v0.1.1 prebuilt bundle](https://github.com/americano-h/dsh-antigravity-standby/releases/download/v0.1.1/dsh-antigravity-standby-0.1.1.tgz), or use `deploy/dsh-antigravity-standby-0.1.1.tgz` from the repository. Keep it at a stable path and install it with an absolute path:
+Download the [v0.1.3 prebuilt bundle](https://raw.githubusercontent.com/americano-h/dsh-antigravity-standby/v0.1.3/deploy/dsh-antigravity-standby-0.1.3.tgz), or use `deploy/dsh-antigravity-standby-0.1.3.tgz` from the repository. Keep it at a stable path and install it with an absolute path:
 
 ```sh
-dsh plugin --profile web add /absolute/path/to/dsh-antigravity-standby-0.1.1.tgz
+dsh plugin --profile web add /absolute/path/to/dsh-antigravity-standby-0.1.3.tgz
 ```
 
 From a clone:
@@ -156,10 +163,12 @@ From a clone:
 ```sh
 git clone https://github.com/americano-h/dsh-antigravity-standby.git
 cd dsh-antigravity-standby
-dsh plugin --profile web add "$PWD/deploy/dsh-antigravity-standby-0.1.1.tgz"
+dsh plugin --profile web add "$PWD/deploy/dsh-antigravity-standby-0.1.3.tgz"
 ```
 
 ### Option 3: build and install from source
+
+Build and install the current source version, `0.1.3`, with the following commands.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -194,7 +203,7 @@ Replace `web` with your actual profile name.
 | Node.js | `^24.22.3 || >=25.0.0` (source build and checks) |
 | Antigravity CLI | Local official `agy >= 1.5.18`, signed in; an absolute path can be set in settings |
 | Platform | macOS; verified in DSH Web |
-| Plugin version | `0.1.1` |
+| Plugin version | `0.1.3` |
 
 This bundle declares only DSH `0.2.3-alpha.2`; unlisted versions are not guaranteed. After upgrading DSH, rerun delegation, follow-up, and `@` lookup from "Verify the install" before using the plugin for real work.
 
@@ -204,7 +213,7 @@ This bundle declares only DSH `0.2.3-alpha.2`; unlisted versions are not guarant
 - Interactive verification covers DSH Web on macOS. Desktop and other platforms are out of scope.
 - CLI rounds do not continue after DSH exits. There is no hosted service, multi-machine sync, or takeover of Antigravity sessions outside DSH.
 - `agy` owns its conversation history. Clearing local CLI data prevents old children from resuming.
-- Plugin version `0.1.1` targets the isolated Web profile only; development content must not be written to the Desktop profile.
+- Use the isolated Web profile for verification and installation. Keep development builds out of the Desktop profile.
 
 ## Links
 

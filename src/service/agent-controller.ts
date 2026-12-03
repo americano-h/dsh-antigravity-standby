@@ -5,7 +5,7 @@ import type { AgyConnection, ConnectionFactory, NormalizedTurn } from '../protoc
 import type { EventProjector } from '../events/projector.ts'
 import type { ApprovalBroker } from '../approvals/broker.ts'
 import type { StandbyScheduler } from './scheduler.ts'
-import type { AgentId, CommitInput, ConversationId, MessageId, StandbyFact, TurnId, TurnOutcome } from '../types.ts'
+import type { AgentId, ChildPermission, CommitInput, ConversationId, MessageId, StandbyFact, TurnId, TurnOutcome } from '../types.ts'
 import { fail, isObject } from '../host/seams.ts'
 
 export interface ControllerDependencies {
@@ -16,6 +16,7 @@ export interface ControllerDependencies {
   scheduler: StandbyScheduler
   config: StandbyConfig
   archived: (parentSessionId: string) => boolean
+  childPermission?: (parentId: string, childId: string) => ChildPermission
   onError: (agentId: string, stage: string, error: unknown) => void
 }
 
@@ -110,7 +111,7 @@ export class AgentController {
       ...(agyWrapper ? { agyWrapper } : {}),
       ...(nodeExecutable ? { nodeExecutable } : {}),
       reasoningEffort,
-      sandbox: this.record.sandbox,
+      ...(this.record.nativeChild ? {} : { sandbox: this.record.sandbox }),
       rpcAckTimeoutMs: this.dependencies.config.rpcAckTimeoutMs,
       graceMs: this.dependencies.config.disposeGraceMs,
     }, {
@@ -190,7 +191,9 @@ export class AgentController {
       const turn = await connection.startTurn(conversationId, message.text, {
         model,
         effort: this.dependencies.config.reasoningEffort,
-        ...(message.readOnly === undefined ? {} : { readOnly: message.readOnly }),
+        mode: this.dependencies.config.agyMode,
+        readOnly: !!message.readOnly || (!!this.record.nativeChild &&
+          this.dependencies.childPermission?.(this.record.parentSessionId, this.agentId) === 'read-only'),
       })
       const binding = this.notifications.then(async () => {
         const awaiting = this.awaitingStart!

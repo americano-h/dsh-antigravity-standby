@@ -3,7 +3,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-subagent'
 import { defineTool, ToolArgsError, validateJsonSchemaValue, type ToolDefinition, type ToolRunContext } from '@deepseek-ai/dsh-tools'
-import type { StandbyHost } from '../host/adapter.ts'
+import { applyNativePermission, nativePermission, nativePermissions, type StandbyHost } from '../host/adapter.ts'
+import { childPermissions, type ChildPermission } from '../types.ts'
 import type { StandbyService } from '../service/standby-service.ts'
 import { ANTIGRAVITY_PROVIDER, turnOrigin } from '../host/settlement.ts'
 import { ANTIGRAVITY_CHILD_PREFIX } from '../host/child-context.ts'
@@ -64,7 +65,7 @@ export function registerTools(ctx: Context, service: StandbyService, host: Stand
     tool(defineTool({
       name: prefix + 'create',
       description: 'Use this tool for [Delegate to Antigravity Standby]. Delegate via a native continuable DSH child. Include the task, current-turn decisions, paths, constraints, references and acceptance criteria. For later work use native send_message to the returned child. Its settlement arrives automatically.',
-      parameters: { name: required, prompt: required }, output: result,
+      parameters: { name: required, prompt: required, permission: { type: 'string', enum: [...childPermissions], description: 'Omit to inherit the main session. Set only when explicitly requested. A tool call can narrow the parent permission; the operator can change it in the child composer.' } }, output: result,
       async execute(args, exec) {
         const parent = live(exec)
         if (ctx.subagents.rootOf(parent) !== parent) throw new Error('Delegate from the main conversation.')
@@ -75,6 +76,15 @@ export function registerTools(ctx: Context, service: StandbyService, host: Stand
         const childId = (ANTIGRAVITY_CHILD_PREFIX + hash.slice(0, 3) + '-a' + hash.slice(3, 6) + '-' + hash.slice(6, 18)) as Agent['id']
         const previous = (await ctx.subagents.listDescendants(parent.id, exec.signal)).find(row => row.id === childId && row.parentId === parent.id)
         if (previous) return { childId, name: previous.path ?? childId, accepted: true }
+        const permission = args.permission as ChildPermission | undefined
+        if (permission) {
+          const inherited = nativePermission(parent)
+          if (!nativePermissions(parent).includes(permission) || (permission !== inherited && permission !== 'read-only' &&
+              !(permission === 'workspace-write' && (inherited === 'danger-full-access' || inherited === 'auto')))) {
+            throw new Error('This delegation cannot increase the parent permission. The operator can select a different child permission.')
+          }
+          await ctx.antigravityStandbySettings.selectPermission(parent.id, childId, permission)
+        }
         const role = 'You are the native intermediary for Antigravity standby for the lifetime of this conversation. For each assigned task or direct follow-up, synthesize the relevant history, exact paths, constraints, task and acceptance criteria. Call ' + prefix + 'run once, wait for its result, then answer in the user’s language with findings, paths, checks and outstanding issues. Do not carry out the task yourself. Do not send a separate completion message to the parent. Preserve explicit read-only constraints.'
         const activation = await ctx.subagents.startActivation({
           parent, provider, childId, label: args.name.trim(), delivery: 'parent', maxDepth: 1,
@@ -86,7 +96,7 @@ export function registerTools(ctx: Context, service: StandbyService, host: Stand
     }))
     tool(defineTool({
       name: prefix + 'run',
-      description: 'Only inside a bound Antigravity standby child. Hand off a self-contained brief and await this exact CLI turn. Include relevant evidence, user constraints, paths and acceptance criteria. Set read_only for a no-edit assignment.',
+      description: 'Only inside a bound Antigravity standby child. Hand off a self-contained brief and await this exact CLI turn. Include relevant evidence, user constraints, paths and acceptance criteria. Set read_only for a no-edit assignment. For a failed or interrupted result, report the status, error code and any partial work. Report task completion only after a completed result satisfies the acceptance criteria.',
       parameters: { brief: required, read_only: { type: 'boolean' } }, output: result,
       async execute(args, exec) {
         const child = live(exec)
@@ -94,7 +104,8 @@ export function registerTools(ctx: Context, service: StandbyService, host: Stand
         const root = ctx.subagents.rootOf(child)
         if (!descriptor || root === child || child.session.header.parentSession !== root.id) throw new Error('This tool requires a bound native Antigravity standby child.')
         const parent = await host.identity(root)
-        const write = host.canWriteWorkspace?.(root) && host.canWriteWorkspace?.(child)
+        const permission = host.childPermission?.(root.id, child.id) ?? 'read-only'
+        applyNativePermission(child, permission)
         const turn = currentChildTurn(child)
         if (!turn?.source) throw new Error('The origin of this child turn is unavailable.')
         const bridge = new AbortController()
@@ -110,8 +121,8 @@ export function registerTools(ctx: Context, service: StandbyService, host: Stand
         try {
           const outcome = await service.runInChild(
             parent, child.id,
-            { name: descriptor.label, prompt: args.brief, request_id: child.id + ':' + turn.seq, sandbox: write ? 'workspace-write' : 'read-only' },
-            bridge.signal, !!args.read_only || !write, turn.source,
+            { name: descriptor.label, prompt: args.brief, request_id: child.id + ':' + turn.seq, sandbox: 'workspace-write' },
+            bridge.signal, !!args.read_only, turn.source,
           )
           return {
             status: outcome.status,

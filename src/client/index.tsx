@@ -6,11 +6,12 @@ import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import { Button, Input, Switch, IconDragHandleOutlineRegular, IconTrashOutlineRegular, IconPlusOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { StandbySettings, StandbySettingsInput } from '../types.ts'
+import { agyModes, type StandbySettings, type StandbySettingsInput } from '../types.ts'
 import { decorateGraphDetails } from './graph-details.ts'
 import { decorateGraph } from './graph-cards.ts'
 import { registerModelPicker, ModelOptions, modelsChanged } from './model-picker.tsx'
 import { registerConversations } from './mentions.tsx'
+import { registerApprovals } from './approvals.tsx'
 import { registerStandbyLocale, type Translate } from './locale.ts'
 import { failureText, valueOf } from './standby-panel.tsx'
 import logo from '../../icon.png'
@@ -63,13 +64,15 @@ function mount(ctx: Context): void {
   }))
 
   registerModelPicker(ctx, t, useLanguage)
+  registerApprovals(ctx, t, useLanguage)
   registerConversations(ctx, t)
 }
 
 const defaults: StandbySettingsInput = {
-  models: [], enabled: true, model: null, reasoningEffort: null, agyExecutable: null, maxProcesses: 3, wakeBudget: 5,
+  models: [], enabled: true, model: null, reasoningEffort: null, agyMode: 'accept-edits', agyExecutable: null, maxProcesses: 3, wakeBudget: 5,
 }
 const efforts = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' } as const
+const modeLabels = { default: 'Default', 'accept-edits': 'Accept Edits', auto: 'Auto', plan: 'Plan' } as const
 
 function Settings({ ctx, t }: { ctx: Context; t: Translate }) {
   const api = React.useMemo(() => ctx.remote.antigravityStandby, [ctx])
@@ -155,6 +158,12 @@ function Settings({ ctx, t }: { ctx: Context; t: Translate }) {
       </SettingRow>
       <SettingRow title={t('Antigravity CLI path')} description={t('Leave blank to discover agy on PATH.')}>
         <Input aria-label={t('Antigravity CLI path')} disabled={disabled('agyExecutable')} value={draft.agyExecutable ?? ''} placeholder="agy" onChange={event => update('agyExecutable', event.target.value)} />
+      </SettingRow>
+      <SettingRow title={t('Antigravity CLI execution mode')} description={t('Read-only turns use Plan. Auto availability depends on the CLI session.')}>
+        <select aria-label={t('Antigravity CLI execution mode')} disabled={disabled('agyMode')}
+          value={draft.agyMode} onChange={event => update('agyMode', event.target.value as StandbySettingsInput['agyMode'])}>
+          {agyModes.map(mode => <option value={mode} key={mode}>{t(modeLabels[mode])}</option>)}
+        </select>
       </SettingRow>
       <SettingRow title={t('Maximum concurrent processes')} description={t('1–5 processes across workspaces.')}>
         <Input aria-label={t('Maximum concurrent processes')} type="number" min={1} max={5} required value={draft.maxProcesses || ''} disabled={disabled('maxProcesses')} onChange={event => update('maxProcesses', Number(event.target.value))} />

@@ -1,7 +1,7 @@
 // Compatibility boundary for the exact dsh-subagent peer pinned in package.json.
 // DSH routes one completion per activation. An activation can consume several
 // native turns, potentially from different senders, before it becomes idle.
-import type { MessageRecord } from '../types.ts'
+import type { MessageRecord, TurnOutcome } from '../types.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SubagentResult } from '@deepseek-ai/dsh-subagent'
 import { finalAssistantOutput } from '@deepseek-ai/dsh-subagent/src/assistant-output.ts'
@@ -38,7 +38,19 @@ interface Manager {
   notifySettlement(activation: Activation, result: SubagentResult): void
 }
 
-export function installSettlementRouting(runtime: unknown, diagnostic: () => void): () => void {
+function failedReport(outcome: TurnOutcome): SubagentResult {
+  const stopReason: SubagentResult['stopReason'] = outcome.status === 'interrupted' ? 'aborted'
+    : outcome.errorCode === 'AGY_MAX_TOKENS' ? 'max-tokens'
+    : outcome.errorCode === 'AGY_REFUSAL' ? 'refusal' : 'error'
+  const code = outcome.errorCode ? ` (${outcome.errorCode})` : ''
+  return {
+    stopReason,
+    output: outcome.partial && outcome.text ? [{ type: 'text', text: Array.from(outcome.text).slice(0, 3000).join('') }] : [],
+    diagnostic: `Antigravity Standby turn ${outcome.turnId}${code}.` + (outcome.selection === 'empty' && outcome.text ? ` ${outcome.text}` : ''),
+  }
+}
+
+export function installSettlementRouting(runtime: unknown, diagnostic: () => void, readOutcome: (child: string, parent: string, seq: number) => TurnOutcome | undefined): () => void {
   const manager = (runtime as { manager?: Manager }).manager
   if (typeof manager?.notifySettlement !== 'function') throw new Error('Unsupported DSH standby settlement interface.')
   const original = manager.notifySettlement
@@ -57,6 +69,12 @@ export function installSettlementRouting(runtime: unknown, diagnostic: () => voi
       for (const [position, start] of starts.entries()) {
         const turn = events.slice(start, starts[position + 1])
         if (turnOrigin(turn, parent) !== 'parent_agent') continue
+        const seq = turn[0]?.seq
+        const outcome = typeof seq === 'number' ? readOutcome(activation.handle.agent.id, parent, seq) : undefined
+        if (outcome && outcome.status !== 'completed') {
+          original.call(this, activation, failedReport(outcome))
+          continue
+        }
         // Never reuse the epoch-wide output for a mixed epoch: DSH's fallback
         // can otherwise select a preceding private reply when this turn failed.
         const last = position === starts.length - 1

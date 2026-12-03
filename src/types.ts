@@ -5,17 +5,27 @@ export type Wire<T> = [JsonValue] extends [T] ? JsonValue : T extends AgentId | 
 export interface StandbyModel { id: string; name: string }
 export interface ChildModelOptions { models: StandbyModel[]; model: string | null }
 export type ReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+export const agyModes = ['default', 'accept-edits', 'auto', 'plan'] as const
+export type AgyMode = typeof agyModes[number]
+export const childPermissions = ['read-only', 'workspace-write', 'danger-full-access', 'auto'] as const
+export type ChildPermission = typeof childPermissions[number]
+export interface ChildPermissionOptions {
+  selected: ChildPermission | null
+  inherited: ChildPermission
+  available: ChildPermission[]
+}
 
 export interface StandbySettingsInput {
   models?: StandbyModel[]
   enabled: boolean
   model: string | null
   reasoningEffort: ReasoningEffort | null
+  agyMode?: AgyMode
   agyExecutable: string | null
   maxProcesses: number
   wakeBudget: number
 }
-export interface StandbySettings extends StandbySettingsInput { locked: string[] }
+export interface StandbySettings extends StandbySettingsInput { agyMode: AgyMode; locked: string[] }
 
 export type WireStandbyList = Wire<StandbyList>
 export type WireStandbySnapshot = Wire<StandbySnapshot>
@@ -113,6 +123,14 @@ export interface SideEffectIntent {
 
 /** Native decisions remain JSON values; they are validated against the request's offered set. */
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
+export interface ApprovalOption { optionId: string; name?: string; kind?: string }
+export interface PendingApproval {
+  approvalId: string
+  childId: string
+  childName: string
+  scope: JsonValue
+  options: ApprovalOption[]
+}
 
 export interface ApprovalRecord {
   approvalId: string
@@ -124,6 +142,7 @@ export interface ApprovalRecord {
   kind: 'command' | 'file' | 'question'
   scope: JsonValue
   availableDecisions: JsonValue[]
+  options?: ApprovalOption[]
   state: 'pending' | 'reply_prepared' | 'resolved' | 'expired' | 'unknown'
   decision: JsonValue | null
   createdAt: string

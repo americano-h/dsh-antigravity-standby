@@ -1,11 +1,11 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-subprocess'
 import type { TypertContribution } from '@deepseek-ai/dsh-typert-registry'
-import { PluginConfig as Config, loadConfig, ProfileSettings } from './config.ts'
-import { createHostAdapter, type ProfileFacts } from './host/adapter.ts'
+import { childPermission, PluginConfig as Config, loadConfig, ProfileSettings } from './config.ts'
+import { applyNativePermission, createHostAdapter, type ProfileFacts } from './host/adapter.ts'
 import { createCapabilityRegistry } from './host/capabilities.ts'
 import { liveReportTarget, registerDeliveryProjection } from './host/reporting.ts'
-import { installSettlementRouting } from './host/settlement.ts'
+import { ANTIGRAVITY_PROVIDER, installSettlementRouting } from './host/settlement.ts'
 import { fail, isObject } from './host/seams.ts'
 import { StandbyRepository } from './persistence/repository.ts'
 import { createConnectionFactory } from './protocol/transport.ts'
@@ -31,7 +31,7 @@ function profileFacts(ctx: Context): ProfileFacts {
 export async function apply(ctx: Context, options: unknown): Promise<void> {
   const profile = profileFacts(ctx)
   const config = await loadConfig(options, profile.dir)
-  const host = createHostAdapter(ctx, profile)
+  const host = createHostAdapter(ctx, profile, (parent, child) => childPermission(config, parent, child))
   const log = ctx.logger('antigravity-standby')
   const delivery = await registerDeliveryProjection(ctx)
   ctx.effect(() => () => delivery.dispose(), 'antigravity-standby delivery projection')
@@ -63,9 +63,18 @@ export async function apply(ctx: Context, options: unknown): Promise<void> {
   ctx.provide('antigravityStandbyHost', host)
   ctx.provide('antigravityStandbyService', service)
   ctx.provide('antigravityStandbySettings', new ProfileSettings(config, options, () => service.refreshSettings()))
-  ctx.effect(() => installSettlementRouting(ctx.subagents, () => log.warn('Could not classify standby completion. Result kept in child.')), 'antigravity-standby native settlement')
+  ctx.effect(() => installSettlementRouting(
+    ctx.subagents,
+    () => log.warn('Could not classify standby completion. Result kept in child.'),
+    (child, parent, seq) => service.nativeOutcome(child, parent, seq),
+  ), 'antigravity-standby native settlement')
   ctx.tools.guard(guardChildRelay)
   registerProvider(ctx)
+  ctx.on('subagent/start', info => {
+    if (!info.local || info.provider !== ANTIGRAVITY_PROVIDER) return
+    const child = ctx.agents.get(info.id)
+    if (child) applyNativePermission(child, host.childPermission!(info.parentSessionId, info.id))
+  })
   ctx.plugin(standbyTools, { toolPrefix: config.toolPrefix })
   ctx.typert.register(TYPERT as TypertContribution)
   ctx.plugin(AntigravityStandby)

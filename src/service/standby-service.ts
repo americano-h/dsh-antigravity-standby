@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { randomUUID } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
+import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { StandbyHost } from '../host/adapter.ts'
 import { canonical, decodeCursor, digest, encodeCursor, fail, pageLimit } from '../host/seams.ts'
 import type { StandbyRepository } from '../persistence/repository.ts'
@@ -13,7 +14,7 @@ import type { ReportRoute } from '../host/reporting.ts'
 import { AgentController } from './agent-controller.ts'
 import type {
   AgentId, ApprovalInput, CommitInput, CreateInput, EventFrame, EventPage, JsonValue,
-  MessageId, MessageRecord, MutationInput, OutputPage, ParentIdentity, QueueInput,
+  MessageId, MessageRecord, MutationInput, OutputPage, ParentIdentity, PendingApproval, QueueInput,
   ReconcileInput, RenameInput, RequestId, SendInput, StandbyDocument, StandbyList,
   StandbyRecord, StandbySnapshot, TurnOutcome, WriteReceipt,
 } from '../types.ts'
@@ -43,7 +44,7 @@ export class StandbyService {
 
   constructor(private readonly dependencies: ServiceDependencies) {
     this.projector = new EventProjector(dependencies.repository, { flushIntervalMs: dependencies.config.eventFlushIntervalMs })
-    this.approvals = new ApprovalBroker(dependencies.repository, dependencies.host.approveChild)
+    this.approvals = new ApprovalBroker(dependencies.repository, dependencies.host.childPermission)
     this.scheduler = new StandbyScheduler(dependencies.config.maxProcesses, (agentId, error) => this.report(agentId, 'scheduler', error))
     this.unsubscribe = dependencies.repository.subscribe((document, events) => {
       if (!this.accepting || !dependencies.reportTarget) return
@@ -111,6 +112,7 @@ export class StandbyService {
       controller = new AgentController(id, {
         repository: this.repository, factory: this.dependencies.factory, config: this.dependencies.config,
         projector: this.projector, approvals: this.approvals, scheduler: this.scheduler,
+        childPermission: this.dependencies.host.childPermission,
         archived: parentId => this.dependencies.host.archived(parentId), onError: (agentId, stage, error) => this.report(agentId, stage, error),
       })
       this.controllers.set(id, controller)
@@ -222,7 +224,7 @@ export class StandbyService {
     if (existing) {
       const doc = this.owned(parent, childId)
       if (!doc.record.nativeChild) fail('ACCESS_DENIED', 'Child binding mismatch.', 'bridge')
-      readOnly ||= input.sandbox !== 'workspace-write' || doc.record.sandbox !== 'workspace-write'
+      readOnly ||= input.sandbox !== 'workspace-write'
       const first = doc.messages[0]
       receipt = first?.requestId === input.request_id
         ? await this.create(parent, input, source, childId, readOnly)
@@ -249,6 +251,20 @@ export class StandbyService {
         }
       }
     }
+  }
+
+  nativeOutcome(childId: string, parentId: string, hostTurnSeq: number): TurnOutcome | undefined {
+    let document: StandbyDocument
+    try {
+      document = this.repository.get(childId)
+    } catch (error) {
+      if (error instanceof RemoteError && error.code === 'antigravityStandby/THREAD_NOT_FOUND') return
+      throw error
+    }
+    if (!document.record.nativeChild || document.record.parentSessionId !== parentId) return
+    const message = document.messages.find(entry => entry.source === 'parent_agent' && entry.requestId === `${childId}:${hostTurnSeq}`)
+    if (!message) return
+    return document.outcomes.find(outcome => outcome.turnId === (message.agyTurnId ?? 'startup:' + message.messageId))
   }
 
   /**
@@ -380,6 +396,48 @@ export class StandbyService {
         if (frame.kind === 'event' && frame.event.seq > seen) { seen = frame.event.seq; yield frame }
       }
     } finally { unsubscribe(); signal.removeEventListener('abort', abort); this.shutdown.signal.removeEventListener('abort', abort) }
+  }
+
+  async *watchApprovals(parent: ParentIdentity, childId: string | undefined, signal: AbortSignal): AsyncIterable<PendingApproval[]> {
+    const matches = ({ record }: StandbyDocument) => record.nativeChild && record.hostProfileId === parent.hostProfileId &&
+      record.parentSessionId === parent.parentSessionId && record.workspaceId === parent.workspaceId &&
+      record.cwdRealpath === parent.cwdRealpath && (childId === undefined || childId === record.agentId)
+    let wake: (() => void) | undefined
+    let dirty = true
+    const unsubscribe = this.repository.subscribe((doc, events) => {
+      if (matches(doc) && events.some(event => ['approval.pending', 'approval.resolved', 'turn.terminal', 'agent.state', 'agent.lifecycle'].includes(event.kind))) {
+        dirty = true
+        wake?.()
+      }
+    })
+    const abort = () => wake?.()
+    signal.addEventListener('abort', abort, { once: true })
+    this.shutdown.signal.addEventListener('abort', abort, { once: true })
+    let previous = ''
+    try {
+      while (!signal.aborted && this.accepting) {
+        if (!dirty) {
+          await new Promise<void>(resolve => { wake = resolve })
+          wake = undefined
+          continue
+        }
+        dirty = false
+        const approvals = this.repository.list().filter(matches).flatMap(({ record, approvals }) =>
+          record.lifecycle !== 'active' || record.parentFrozen ? [] : approvals.filter(approval =>
+            approval.state === 'pending' && approval.generation === record.generation &&
+            approval.turnId === record.activeTurnId && approval.conversationId === record.conversationId,
+          ).map(approval => ({
+            approvalId: approval.approvalId, childId: record.agentId, childName: record.name, scope: approval.scope,
+            options: approval.options ?? approval.availableDecisions.flatMap(optionId => typeof optionId === 'string' ? [{ optionId }] : []),
+          })))
+        const next = JSON.stringify(approvals)
+        if (next !== previous) { previous = next; yield approvals }
+      }
+    } finally {
+      unsubscribe()
+      signal.removeEventListener('abort', abort)
+      this.shutdown.signal.removeEventListener('abort', abort)
+    }
   }
 
   queue(parent: ParentIdentity, input: QueueInput): Promise<WriteReceipt> {

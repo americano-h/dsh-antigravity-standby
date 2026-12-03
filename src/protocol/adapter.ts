@@ -1,6 +1,15 @@
-import type { JsonValue, ReasoningEffort, TurnUsage } from '../types.ts'
+import type { AgyMode, JsonValue, ReasoningEffort, TurnUsage } from '../types.ts'
 
 export type TurnStatus = 'inProgress' | 'completed' | 'interrupted' | 'failed'
+
+export const acpTurnFailureMessages = {
+  AGY_UPSTREAM_NOT_FOUND: 'Antigravity could not finish this turn because its upstream service returned HTTP 404 (NOT_FOUND). You can continue in this conversation.',
+  AGY_MAX_TOKENS: 'Antigravity reached the token limit before completing this turn.',
+  AGY_MAX_TURN_REQUESTS: 'Antigravity reached the model request limit before completing this turn.',
+  AGY_REFUSAL: 'Antigravity declined to continue this turn.',
+  AGY_PERMISSION_DENIED: 'A tool permission request was declined and Antigravity did not return an answer. Continue in the same conversation to summarize the work so far.',
+  PROTOCOL_UNSUPPORTED: 'Antigravity ended this turn without a recognized ACP stop reason.',
+} as const
 
 /** Trusted process lifetime; never pass a parent tool's short-lived invocation signal. */
 export interface AgyLaunchOptions {
@@ -37,6 +46,7 @@ export interface NormalizedTurn {
   items: NormalizedItem[]
   error: unknown
   usage?: TurnUsage | null
+  promptAcknowledged?: boolean
 }
 
 export interface NormalizedSession {
@@ -52,7 +62,7 @@ export interface AgyConnection {
   initialize(): Promise<void>
   startSession(cwd: string, model?: string, effort?: ReasoningEffort): Promise<NormalizedSession>
   resumeSession(conversationId: string, cwd: string, model?: string | null, effort?: ReasoningEffort): Promise<NormalizedSession>
-  startTurn(conversationId: string, text: string, overrides?: { model?: string | null; effort?: ReasoningEffort; readOnly?: boolean }): Promise<NormalizedTurn>
+  startTurn(conversationId: string, text: string, overrides?: { model?: string | null; effort?: ReasoningEffort; readOnly?: boolean; mode?: AgyMode }): Promise<NormalizedTurn>
   interrupt(conversationId: string, turnId: string): Promise<void>
   dispose(): Promise<void>
 }
@@ -117,6 +127,7 @@ export function normalizeTurn(value: unknown): NormalizedTurn {
     items: turn.items.map(normalizeItem),
     error: turn.error ?? null,
     usage: normalizeUsage(turn.usage),
+    promptAcknowledged: turn.promptAcknowledged === true,
   }
 }
 
@@ -153,5 +164,6 @@ export function acpPermissionScope(params: Record<string, unknown>): JsonValue {
     ...(typeof toolCall.kind === 'string' ? { kind: toolCall.kind } : {}),
     ...(typeof toolCall.title === 'string' ? { title: toolCall.title } : {}),
     ...(toolCall.rawInput !== undefined ? { rawInput: toolCall.rawInput as JsonValue } : {}),
+    ...(Array.isArray(toolCall.locations) ? { locations: toolCall.locations as JsonValue } : {}),
   }
 }

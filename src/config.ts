@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
-import type { StandbySettings, StandbySettingsInput } from './types.ts'
+import { agyModes, childPermissions, type ChildPermission, type StandbySettings, type StandbySettingsInput } from './types.ts'
 import { dirname, resolve } from 'node:path'
 
 /** Only trusted plugin configuration can select runtime details. */
@@ -12,6 +12,8 @@ const catalog = z.array(z.object({ id: modelId, name: z.string().trim().min(1).m
 export const Config = z.object({
   models: catalog.optional(),
   childModels: z.record(z.string(), modelId.nullable()).optional(),
+  childPermissions: z.record(z.string(), z.enum(childPermissions)).optional(),
+  agyMode: z.enum(agyModes).default('accept-edits'),
   runtimeVersion: z.string().min(1).default('1.5.18'),
   toolPrefix: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).default('outsiders_standby_antigravity_'),
   enabled: z.boolean().default(true),
@@ -48,6 +50,7 @@ export const SettingsInput = z.object({
   wakeBudget: Config.shape.wakeBudget.removeDefault(),
   model: z.string().trim().min(1).max(128).nullable(),
   reasoningEffort: Config.shape.reasoningEffort.unwrap().nullable(),
+  agyMode: Config.shape.agyMode.removeDefault().optional(),
   agyExecutable: z.string().trim().min(1).max(4096).nullable(),
   maxProcesses: Config.shape.maxProcesses.removeDefault(),
 }).strict()
@@ -101,18 +104,23 @@ export function childModel(config: StandbyConfig, parent: string, child: string)
   return chosen && modelsOf(config).some(m => m.id === chosen) ? chosen : config.model ?? null
 }
 
+export function childPermission(config: StandbyConfig, parent: string, child: string): ChildPermission | null {
+  return config.childPermissions?.[parent + '/' + child] ?? null
+}
+
 /** Only installer-supplied row settings override operator preferences. */
 export class ProfileSettings {
   private writes: Promise<unknown> = Promise.resolve()
   constructor(private readonly config: StandbyConfig, private readonly row: unknown, private readonly onSaved: () => void) {}
   get(): StandbySettings {
-    const { enabled, model, reasoningEffort, agyExecutable, maxProcesses, wakeBudget } = this.config
+    const { enabled, model, reasoningEffort, agyMode, agyExecutable, maxProcesses, wakeBudget } = this.config
     const locked = Object.keys(SettingsInput.shape).filter(key => (this.row as Record<string, unknown> | undefined)?.[key] !== undefined)
     return {
       enabled,
       models: modelsOf(this.config),
       model: model ?? null,
       reasoningEffort: reasoningEffort ?? null,
+      agyMode,
       agyExecutable: agyExecutable === 'agy' ? null : agyExecutable,
       maxProcesses,
       wakeBudget,
@@ -140,12 +148,24 @@ export class ProfileSettings {
   options(parent: string, child: string) {
     return { models: modelsOf(this.config), model: childModel(this.config, parent, child) }
   }
+  permission(parent: string, child: string) {
+    return childPermission(this.config, parent, child)
+  }
   async select(parent: string, child: string, model: string | null) {
     await this.write(file => {
       if (model !== null && !modelsOf(this.config).some(row => row.id === model)) throw new Error('Unknown model ID.')
       file.childModels = { ...this.config.childModels, [parent + '/' + child]: model }
     })
     return this.options(parent, child)
+  }
+  selectPermission(parent: string, child: string, preset: ChildPermission | null) {
+    return this.write(file => {
+      const key = parent + '/' + child
+      const selected = { ...this.config.childPermissions }
+      if (preset === null) delete selected[key]
+      else selected[key] = preset
+      file.childPermissions = selected
+    })
   }
   private write(update: (file: Record<string, unknown>) => void) {
     const result = this.writes.then(async () => {

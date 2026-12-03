@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { realpath } from 'node:fs/promises'
+import { isAbsolute, relative, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { StandbyRepository } from '../persistence/repository.ts'
 import { acpPermissionScope, protocolObject, protocolString } from '../protocol/adapter.ts'
 import { asJson } from '../events/projector.ts'
-import type { ApprovalRecord, CommitInput, JsonValue, RequestEntry, StandbyDocument, StandbyErrorReason } from '../types.ts'
+import type { ApprovalOption, ApprovalRecord, ChildPermission, CommitInput, JsonValue, RequestEntry, StandbyDocument, StandbyErrorReason } from '../types.ts'
 
 type Repository = Pick<StandbyRepository, 'get' | 'commit' | 'list' | 'subscribe'>
 type Pending = { agentId: string; generation: number; turnId: string; approvalId: string; token: string; resolve: (value: unknown) => void; reject: (error: unknown) => void }
@@ -12,26 +14,34 @@ const error = (reason: StandbyErrorReason, message: string) => new RemoteError(`
 const expired = () => error('APPROVAL_EXPIRED', 'This approval request is no longer active.')
 const invalid = () => error('PROTOCOL_UNSUPPORTED', 'Unsupported approval request or decision.')
 
-interface AcpOption {
-  optionId: string
-  name?: string
-  kind?: string
-}
-
-function parseAcpOptions(raw: unknown): AcpOption[] {
-  if (!Array.isArray(raw) || !raw.length) return [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }]
-  const parsed: AcpOption[] = []
+function parseAcpOptions(raw: unknown): ApprovalOption[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const parsed: ApprovalOption[] = []
   for (const entry of raw) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
-    const rec = entry as Record<string, unknown>
-    if (typeof rec.optionId !== 'string' || !rec.optionId) continue
+    if (!isObject(entry) || typeof entry.optionId !== 'string' || !entry.optionId || seen.has(entry.optionId)) continue
+    seen.add(entry.optionId)
     parsed.push({
-      optionId: rec.optionId,
-      ...(typeof rec.name === 'string' ? { name: rec.name } : {}),
-      ...(typeof rec.kind === 'string' ? { kind: rec.kind } : {}),
+      optionId: entry.optionId,
+      ...(typeof entry.name === 'string' ? { name: entry.name } : {}),
+      ...(typeof entry.kind === 'string' ? { kind: entry.kind } : {}),
     })
   }
-  return parsed.length ? parsed : [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }]
+  return parsed
+}
+
+const cancelled = { outcome: { outcome: 'cancelled' } }
+const select = (optionId: string) => ({ outcome: { outcome: 'selected', optionId } })
+
+async function withinWorkspace(tool: Record<string, unknown>, cwd: string): Promise<boolean> {
+  if (!Array.isArray(tool.locations) || !tool.locations.length) return false
+  return (await Promise.all(tool.locations.map(async location => {
+    if (!isObject(location) || typeof location.path !== 'string' || !isAbsolute(location.path)) return false
+    try {
+      const path = relative(cwd, await realpath(location.path))
+      return path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path)
+    } catch { return false }
+  }))).every(Boolean)
 }
 
 /** Owns each handler's unique pending Promise. UI authorization belongs to the parent Remote guard. */
@@ -39,16 +49,14 @@ export class ApprovalBroker {
   readonly diagnostics: string[] = []
   private readonly pending = new Map<string, Pending>()
   private readonly tokens = new Map<string, string>()
-  private readonly replied = new Set<string>()
   private readonly invalidated = new Map<string, number>()
   private readonly tails = new Map<string, Promise<void>>()
   private readonly background = new Set<Promise<void>>()
   private readonly failures: unknown[] = []
   private readonly unsubscribe: () => void
-  private readonly childApprovals = new Map<AbortController, string>()
   private closed = false
   private disposal?: Promise<void>
-  constructor(private readonly repo: Repository, private readonly askChild?: (id: string, reason: string, signal: AbortSignal) => Promise<boolean>) {
+  constructor(private readonly repo: Repository, private readonly childPermission?: (parent: string, child: string) => ChildPermission) {
     this.unsubscribe = repo.subscribe(doc => {
       if (this.closed) return
       const stale = doc.approvals.some(value => this.activeState(value) && !this.valid(doc, value.generation, value.conversationId, value.turnId))
@@ -72,7 +80,7 @@ export class ApprovalBroker {
     void owned.then(() => this.background.delete(owned))
   }
 
-  /** Persists or forwards an ACP permission request; read-only turns unconditionally deny. */
+  /** Apply the child scope or leave a single durable request for either conversation to answer. */
   async handle(agentId: string, generation: number, method: string, params: unknown, requestToken: string): Promise<unknown> {
     if (method !== 'session/request_permission') throw invalid()
     if (this.closed) throw expired()
@@ -80,37 +88,32 @@ export class ApprovalBroker {
     const conversationId = protocolString(raw.sessionId)
     protocolString(requestToken)
     const options = parseAcpOptions(raw.options)
-    const allowOpt = options.find(opt => opt.kind === 'allow_once') ?? options.find(opt => opt.optionId === 'allow')
-    const denyOpt = options.find(opt => opt.kind === 'reject_once') ?? options.find(opt => opt.optionId === 'deny') ?? options[options.length - 1]!
-    const denyResponse = { outcome: { outcome: 'selected', optionId: denyOpt.optionId } }
+    if (!options.length) return cancelled
+    const once = options.find(opt => opt.kind === 'allow_once')
+    const rejectOption = options.find(opt => opt.kind === 'reject_once')
+    const denied = rejectOption ? select(rejectOption.optionId) : cancelled
 
     const doc = this.repo.get(agentId)
     const record = doc.record
     const turnId = record.activeTurnId
     if (!turnId || !this.valid(doc, generation, conversationId, turnId)) throw expired()
-    if (record.sandbox === 'read-only') return denyResponse
+    if (!record.nativeChild && record.sandbox === 'read-only') return denied
 
-    const scope = acpPermissionScope(raw)
-    if (record.nativeChild) {
-      const messages = doc.messages.filter(message => message.agyTurnId === turnId)
-      if (!messages.length || messages.some(message => message.readOnly !== false) || !allowOpt || !this.askChild) {
-        return denyResponse
+    const tool = isObject(raw.toolCall) ? raw.toolCall : {}
+    const isRead = tool.kind === 'read' || tool.kind === 'search'
+    const messages = doc.messages.filter(message => message.agyTurnId === turnId)
+    const permission = () => this.childPermission?.(record.parentSessionId, agentId) ?? 'read-only'
+    const lockedReadOnly = record.nativeChild && (!messages.length || messages.some(message => message.readOnly !== false))
+    if (lockedReadOnly && !isRead) return denied
+    if (record.nativeChild && once) {
+      if (!lockedReadOnly && permission() === 'danger-full-access') return select(once.optionId)
+      const matchingScope = isRead || (!lockedReadOnly && tool.kind === 'edit' && permission() !== 'read-only')
+      if (matchingScope && await withinWorkspace(tool, record.cwdRealpath)) {
+        if (!this.valid(this.repo.get(agentId), generation, conversationId, turnId)) throw expired()
+        if (isRead || permission() !== 'read-only') return select(once.optionId)
       }
-      const controller = new AbortController()
-      this.childApprovals.set(controller, agentId)
-      const cancel = this.repo.subscribe(next => {
-        if (next.record.agentId === agentId && !this.valid(next, generation, conversationId, turnId)) controller.abort()
-      })
-      try {
-        const toolKind = isObject(raw.toolCall) && typeof raw.toolCall.kind === 'string' ? raw.toolCall.kind : 'command'
-        const allowed = await this.askChild(agentId, 'Antigravity · ' + toolKind + '\n' + JSON.stringify(scope), controller.signal)
-        if (allowed && this.valid(this.repo.get(agentId), generation, conversationId, turnId)) {
-          return { outcome: { outcome: 'selected', optionId: allowOpt.optionId } }
-        }
-        return denyResponse
-      } finally { cancel(); this.childApprovals.delete(controller) }
     }
-
+    const scope = acpPermissionScope(raw)
     const availableDecisions = options.map(opt => asJson(opt.optionId))
     let resolve!: Pending['resolve']
     let reject!: Pending['reject']
@@ -125,7 +128,7 @@ export class ApprovalBroker {
         if (this.tokens.has(requestToken) || latest.approvals.some(value => value.requestToken === requestToken)) throw invalid()
         const approval: ApprovalRecord = {
           approvalId, agentId: latest.record.agentId, conversationId: latest.record.conversationId!,
-          turnId, requestToken, generation, kind: toolKind, scope, availableDecisions,
+          turnId, requestToken, generation, kind: toolKind, scope, availableDecisions, options,
           state: 'pending', decision: null, createdAt: new Date().toISOString(),
         }
         const handler: Pending = { agentId, generation, turnId, approvalId, token: requestToken, resolve, reject }
@@ -154,15 +157,10 @@ export class ApprovalBroker {
       const selected = asJson(decision)
       let doc = this.repo.get(agentId)
       const approval = doc.approvals.find(value => value.approvalId === approvalId)
-      if (!approval || !this.valid(doc, generation, approval.conversationId, approval.turnId) || approval.generation !== generation || !this.activeState(approval)) throw expired()
+      if (!approval || !this.valid(doc, generation, approval.conversationId, approval.turnId) || approval.generation !== generation || approval.state !== 'pending') throw expired()
       const operationId = `approval.reply:${createHash('sha256').update(JSON.stringify([agentId, requestId])).digest('hex')}`
       const existing = doc.intents.find(value => value.operationId === operationId)
       if (existing && (existing.approvalId !== approvalId || !isDeepStrictEqual(approval.decision, selected))) throw error('REQUEST_ID_CONFLICT', 'The request identity was already used with different input.')
-      if (approval.state === 'reply_prepared') {
-        if (!this.replied.has(approvalId)) { await this.expireInside(agentId, 'handler-unavailable', true); throw expired() }
-        if (!isDeepStrictEqual(approval.decision, selected)) throw error('REQUEST_ID_CONFLICT', 'This approval already has a different prepared reply.')
-        return
-      }
       const handler = this.pending.get(approvalId)
       if (!handler || handler.generation !== generation || handler.token !== approval.requestToken) {
         await this.expireInside(agentId, 'handler-unavailable', false)
@@ -179,7 +177,6 @@ export class ApprovalBroker {
         throw expired()
       }
       this.remove(handler)
-      this.replied.add(approvalId)
       handler.resolve({ outcome: { outcome: 'selected', optionId: selected } })
     })
   }
@@ -194,7 +191,6 @@ export class ApprovalBroker {
       await this.repo.commit(agentId, { facts, events: approvals.map(value => ({ generation: value.generation, turnId: value.turnId, itemId: null, kind: 'approval.resolved', data: { approvalId: value.approvalId, state: 'expired', reason } })) })
     } finally {
       for (const approval of approvals) {
-        this.replied.delete(approval.approvalId)
         const handler = this.pending.get(approval.approvalId)
         if (handler) { this.remove(handler); handler.reject(expired()) }
       }
@@ -202,7 +198,6 @@ export class ApprovalBroker {
   }
 
   invalidate(agentId: string, reason: string): Promise<void> {
-    for (const [controller, child] of this.childApprovals) if (child === agentId) controller.abort()
     this.invalidated.set(agentId, this.repo.get(agentId).record.generation)
     return this.run(agentId, () => this.expireInside(agentId, reason, true))
   }
@@ -210,7 +205,6 @@ export class ApprovalBroker {
   dispose(): Promise<void> {
     if (!this.disposal) {
       this.closed = true
-      for (const controller of this.childApprovals.keys()) controller.abort()
       this.unsubscribe()
       this.disposal = (async () => {
         await Promise.all([...this.tails.values(), ...this.background])

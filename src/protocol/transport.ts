@@ -5,9 +5,9 @@ import type { SubprocessHandle } from '@deepseek-ai/dsh-subprocess'
 import { JsonRpcLineTransport, JsonRpcResponseError } from '@deepseek-ai/dsh-sdk-protocol'
 import { fail, isObject } from '../host/seams.ts'
 import { createRuntimeResolver } from './runtime.ts'
-import type { ReasoningEffort, TurnUsage } from '../types.ts'
+import type { AgyMode, ReasoningEffort, TurnUsage } from '../types.ts'
 import {
-  normalizePermissionResponse, normalizeUsage, protocolObject, protocolString,
+  type acpTurnFailureMessages, normalizePermissionResponse, normalizeUsage, protocolObject, protocolString,
   type AgyCallbacks, type AgyConnection, type AgyLaunchOptions, type ConnectionFactory,
   type NormalizedItem, type NormalizedSession, type NormalizedTurn,
 } from './adapter.ts'
@@ -23,11 +23,40 @@ interface ActiveTurnState {
   id: string
   conversationId: string
   text: string
+  textStreamed: boolean
   items: Map<string, NormalizedItem>
+  answerOnly: boolean
+  cancelRequested: boolean
+  permissionDenied: boolean
 }
 
 const EFFORT_SUFFIX = /-(?:low|medium|high|xhigh|max)$/
+const ANSWER_ONLY_PROMPT = 'Provide the final answer to the preceding request using only information already available in this conversation. Reply directly in text. Do not call any tools or retry rejected operations. State any limitations that affected the result.'
+const AGY_NOT_FOUND_WARNING = '⚠ NOT_FOUND (code 404): Requested entity was not found.'
 const { name, version } = createRequire(import.meta.url)('dsh-antigravity-standby/package.json') as { name: string; version: string }
+
+function stopFailureCode(stopReason: unknown, upstreamNotFound: boolean): keyof typeof acpTurnFailureMessages | null {
+  switch (stopReason) {
+    case 'max_tokens': return 'AGY_MAX_TOKENS'
+    case 'max_turn_requests': return 'AGY_MAX_TURN_REQUESTS'
+    case 'refusal': return 'AGY_REFUSAL'
+    case 'end_turn': return upstreamNotFound ? 'AGY_UPSTREAM_NOT_FOUND' : null
+    default: return upstreamNotFound ? 'AGY_UPSTREAM_NOT_FOUND' : 'PROTOCOL_UNSUPPORTED'
+  }
+}
+
+function combineUsage(first: TurnUsage | null, second: TurnUsage | null): TurnUsage | null {
+  if (!first || !second) return first ?? second
+  const combined: TurnUsage = {
+    inputTokens: first.inputTokens + second.inputTokens,
+    outputTokens: first.outputTokens + second.outputTokens,
+    totalTokens: first.totalTokens + second.totalTokens,
+  }
+  for (const key of ['cachedReadTokens', 'cachedWriteTokens', 'thoughtTokens'] as const) {
+    if (first[key] !== undefined || second[key] !== undefined) combined[key] = (first[key] ?? 0) + (second[key] ?? 0)
+  }
+  return combined
+}
 
 /** Production factory uses only public package exports and the host-owned subprocess range. */
 export function createConnectionFactory(ctx: { subprocess: Pick<Context['subprocess'], 'resolveExecutable' | 'spawn'> }): ConnectionFactory {
@@ -79,6 +108,7 @@ export class ManagedAcpConnection implements AgyConnection {
   private defaultThoughtLevel: string | null = null
   private currentThoughtLevel: string | null = null
   private currentModeId: string | null = null
+  private availableModeIds: string[] | undefined
   private configOptions: AcpConfigOption[] = []
   private activeTurn: ActiveTurnState | undefined
 
@@ -174,8 +204,11 @@ export class ManagedAcpConnection implements AgyConnection {
       this.defaultModelId ??= response.models.currentModelId
       this.currentModelId = response.models.currentModelId
     }
-    if (isObject(response.modes) && typeof response.modes.currentModeId === 'string' && response.modes.currentModeId) {
-      this.currentModeId = response.modes.currentModeId
+    if (isObject(response.modes)) {
+      if (typeof response.modes.currentModeId === 'string') this.currentModeId = response.modes.currentModeId
+      if (Array.isArray(response.modes.availableModes)) {
+        this.availableModeIds = response.modes.availableModes.filter(isObject).map(mode => mode.id).filter(id => typeof id === 'string')
+      }
     }
     if (Array.isArray(response.configOptions)) {
       this.updateConfigOptions(response.configOptions, true)
@@ -205,6 +238,7 @@ export class ManagedAcpConnection implements AgyConnection {
       }
       if (entry.id === 'mode' && currentValue) {
         this.currentModeId = currentValue
+        if (options?.length) this.availableModeIds = options.map(option => option.value)
       }
     }
     if (parsed.length) this.configOptions = parsed
@@ -252,27 +286,28 @@ export class ManagedAcpConnection implements AgyConnection {
     return { id: conversationId, cwd, model: this.currentModelId ?? null, defaultModel: this.defaultModelId }
   }
 
-  async startTurn(conversationId: string, text: string, overrides?: { model?: string | null; effort?: ReasoningEffort; readOnly?: boolean }): Promise<NormalizedTurn> {
+  async startTurn(conversationId: string, text: string, overrides?: { model?: string | null; effort?: ReasoningEffort; readOnly?: boolean; mode?: AgyMode }): Promise<NormalizedTurn> {
     this.requireReady()
     if (this.activeTurn) throw new Error('PROTOCOL_UNSUPPORTED: turn already in progress')
-    const modeId = overrides?.readOnly || this.options.sandbox === 'read-only' ? 'plan' : 'accept-edits'
-    if (this.currentModeId !== modeId) {
-      await this.send('session/set_mode', { sessionId: conversationId, modeId })
-      this.currentModeId = modeId
-    }
+    const modeId = overrides?.readOnly || this.options.sandbox === 'read-only' ? 'plan' : overrides?.mode ?? 'accept-edits'
+    await this.setMode(conversationId, modeId)
     await this.applyModelAndEffort(conversationId, overrides?.model, overrides?.effort ?? this.options.reasoningEffort)
 
     const turnId = randomUUID()
-    const turnState: ActiveTurnState = { id: turnId, conversationId, text: '', items: new Map() }
+    const turnState: ActiveTurnState = { id: turnId, conversationId, text: '', textStreamed: false, items: new Map(), answerOnly: false, cancelRequested: false, permissionDenied: false }
     this.activeTurn = turnState
-
-    const promptPromise = this.send('session/prompt', { sessionId: conversationId, prompt: [{ type: 'text', text }] }, null)
-    this.observe(promptPromise.then(
-      result => this.finishPrompt(turnState, result),
-      error => this.failPrompt(turnState, error),
-    ), 'session/prompt lifecycle failed')
+    this.observe(this.runPrompt(turnState, text), 'session/prompt lifecycle failed')
 
     return { id: turnId, status: 'inProgress', items: [], error: null }
+  }
+
+  private async setMode(sessionId: string, modeId: AgyMode): Promise<void> {
+    if (this.currentModeId === modeId) return
+    if (this.availableModeIds?.length && !this.availableModeIds.includes(modeId)) {
+      fail('PROTOCOL_UNSUPPORTED', `This agy session does not offer the ${modeId} mode. Choose an available Antigravity CLI mode in Standby settings.`, 'session.mode')
+    }
+    await this.send('session/set_mode', { sessionId, modeId })
+    this.currentModeId = modeId
   }
 
   private emit(method: string, params: unknown): void {
@@ -280,43 +315,86 @@ export class ManagedAcpConnection implements AgyConnection {
     this.observe(this.callOwned(() => this.callbacks.onNotification(method, params)), 'notification callback failed')
   }
 
-  private finishPrompt(turnState: ActiveTurnState, rawResult: unknown): void {
+  private async prompt(sessionId: string, text: string): Promise<Record<string, unknown>> {
+    return protocolObject(await this.send('session/prompt', { sessionId, prompt: [{ type: 'text', text }] }, null))
+  }
+
+  private async runPrompt(turn: ActiveTurnState, text: string): Promise<void> {
+    let usage: TurnUsage | null = null
+    let status: 'completed' | 'interrupted' | 'failed'
+    let error: unknown = null
+    let promptAcknowledged = false
+    try {
+      let result = await this.prompt(turn.conversationId, text)
+      promptAcknowledged = result.stopReason !== 'cancelled' || (turn.permissionDenied && !turn.cancelRequested)
+      usage = normalizeUsage(result.usage)
+      // agy can end a tool-only turn without ever sending an assistant message.
+      if ((result.stopReason === 'end_turn' || (turn.permissionDenied && result.stopReason === 'cancelled')) &&
+        !turn.text.trim() && !turn.cancelRequested) {
+        turn.answerOnly = true
+        await this.setMode(turn.conversationId, 'plan')
+        if (!turn.cancelRequested) {
+          result = await this.prompt(turn.conversationId, ANSWER_ONLY_PROMPT)
+          usage = combineUsage(usage, normalizeUsage(result.usage))
+        }
+      }
+      if (turn.cancelRequested) {
+        status = 'interrupted'
+      } else if (turn.permissionDenied && !turn.text.trim() && (result.stopReason === 'end_turn' || result.stopReason === 'cancelled')) {
+        status = 'failed'
+        error = { code: 'AGY_PERMISSION_DENIED' }
+      } else if (result.stopReason === 'cancelled') {
+        status = 'interrupted'
+      } else {
+        const code = stopFailureCode(result.stopReason, turn.text.trim() === AGY_NOT_FOUND_WARNING)
+        status = code ? 'failed' : 'completed'
+        if (code) error = { code }
+      }
+    } catch (cause) {
+      if (!turn.cancelRequested && cause instanceof Error && cause.message === 'DELIVERY_UNKNOWN: RPC transport failure') {
+        // Let the controller recover a lost connection and keep the existing session binding.
+        this.onAbort()
+        return
+      }
+      status = turn.cancelRequested ? 'interrupted' : 'failed'
+      if (status === 'failed') {
+        error = cause instanceof JsonRpcResponseError
+          ? { message: cause.message, code: cause.code }
+          : { message: cause instanceof Error ? cause.message : String(cause) }
+      }
+    }
+    this.finishPrompt(turn, status, error, usage, promptAcknowledged)
+  }
+
+  private finishPrompt(turnState: ActiveTurnState, status: 'completed' | 'interrupted' | 'failed', error: unknown, usage: TurnUsage | null, promptAcknowledged: boolean): void {
     if (this.activeTurn !== turnState) return
     this.activeTurn = undefined
-    const result = isObject(rawResult) ? rawResult : {}
-    const stopReason = typeof result.stopReason === 'string' ? result.stopReason : 'end_turn'
-    const status = stopReason === 'cancelled' ? 'interrupted' : 'completed'
-    const usage: TurnUsage | null = normalizeUsage(result.usage)
-    const items = this.collectTurnItems(turnState)
+    if (turnState.text.trim() === AGY_NOT_FOUND_WARNING) {
+      // agy 1.5.20 sent this terminal error as assistant text with end_turn.
+      turnState.text = ''
+    } else if (!turnState.textStreamed && turnState.text.trim()) {
+      this.emitText(turnState, turnState.text)
+    }
     this.emit('turn/completed', {
       conversationId: turnState.conversationId,
       turn: {
         id: turnState.id,
         status,
-        items: items.map(item => item.payload),
-        error: null,
+        items: this.collectTurnItems(turnState).map(item => item.payload),
+        error,
         usage,
+        promptAcknowledged,
       },
     })
   }
 
-  private failPrompt(turnState: ActiveTurnState, error: unknown): void {
-    if (this.activeTurn !== turnState) return
-    this.activeTurn = undefined
-    if (this.disposing || this.lifetime.signal.aborted) return
-    const items = this.collectTurnItems(turnState)
-    const errorPayload = error instanceof JsonRpcResponseError
-      ? { message: error.message, code: error.code }
-      : { message: error instanceof Error ? error.message : String(error) }
-    this.emit('turn/completed', {
-      conversationId: turnState.conversationId,
-      turn: {
-        id: turnState.id,
-        status: 'failed',
-        items: items.map(item => item.payload),
-        error: errorPayload,
-        usage: null,
-      },
+  private emitText(turn: ActiveTurnState, delta: string): void {
+    turn.textStreamed = true
+    this.emit('item/agentMessage/delta', {
+      conversationId: turn.conversationId,
+      turnId: turn.id,
+      itemId: `${turn.id}:msg`,
+      delta,
     })
   }
 
@@ -343,20 +421,15 @@ export class ManagedAcpConnection implements AgyConnection {
     if (!turn || (sessionId && sessionId !== turn.conversationId)) return
 
     if (kind === 'agent_message_chunk' && isObject(update.content) && update.content.type === 'text' && typeof update.content.text === 'string') {
-      const delta = update.content.text
-      turn.text += delta
-      this.emit('item/agentMessage/delta', {
-        conversationId: turn.conversationId,
-        turnId: turn.id,
-        itemId: `${turn.id}:msg`,
-        delta,
-      })
+      turn.text += update.content.text
+      if (turn.textStreamed) this.emitText(turn, update.content.text)
+      else if (!AGY_NOT_FOUND_WARNING.startsWith(turn.text.trim())) this.emitText(turn, turn.text)
       return
     }
 
     if (kind === 'tool_call' || kind === 'tool_call_update') {
-      const toolCallId = typeof update.toolCallId === 'string' && update.toolCallId ? update.toolCallId : undefined
-      if (!toolCallId) return
+      if (typeof update.toolCallId !== 'string' || !update.toolCallId) return
+      const toolCallId = turn.answerOnly ? `${turn.id}:answer:${update.toolCallId}` : update.toolCallId
       const statusRaw = typeof update.status === 'string' ? update.status : 'in_progress'
       const completed = statusRaw === 'completed' || statusRaw === 'failed' || statusRaw === 'cancelled'
       const status = statusRaw === 'completed' ? 'completed' : statusRaw === 'failed' || statusRaw === 'cancelled' ? 'failed' : 'inProgress'
@@ -398,9 +471,11 @@ export class ManagedAcpConnection implements AgyConnection {
     }
   }
 
-  async interrupt(conversationId: string, _turnId: string): Promise<void> {
+  async interrupt(conversationId: string, turnId: string): Promise<void> {
     this.requireReady()
     const transport = this.transportRequired()
+    const turn = this.activeTurn
+    if (turn?.id === turnId && turn.conversationId === conversationId) turn.cancelRequested = true
     transport.notify('session/cancel', { sessionId: conversationId })
     await transport.flush()
   }
@@ -411,7 +486,14 @@ export class ManagedAcpConnection implements AgyConnection {
       throw new Error('PROTOCOL_UNSUPPORTED: server request unsupported')
     }
     const request = protocolObject(params)
-    protocolString(request.sessionId)
+    const sessionId = protocolString(request.sessionId)
+    if (this.activeTurn?.answerOnly && this.activeTurn.conversationId === sessionId) {
+      const options = Array.isArray(request.options) ? request.options : []
+      const reject = options.find(option => isObject(option) && option.kind === 'reject_once' && typeof option.optionId === 'string' && option.optionId)
+      return reject
+        ? { outcome: { outcome: 'selected', optionId: reject.optionId } }
+        : { outcome: { outcome: 'cancelled' } }
+    }
     const response = this.callOwned(async () => {
       try {
         return await this.callbacks.onServerRequest(method, request, randomUUID())
@@ -424,7 +506,14 @@ export class ManagedAcpConnection implements AgyConnection {
     })
     this.observe(response, 'server request callback failed')
     try {
-      return normalizePermissionResponse(request, await response)
+      const reply = normalizePermissionResponse(request, await response)
+      const turn = this.activeTurn
+      if (turn?.conversationId === sessionId && reply.outcome.outcome === 'selected') {
+        const { optionId } = reply.outcome
+        if (Array.isArray(request.options) && request.options.some(option => isObject(option) &&
+          option.optionId === optionId && (option.kind === 'reject_once' || option.kind === 'reject_always'))) turn.permissionDenied = true
+      }
+      return reply
     } catch {
       return { outcome: { outcome: 'cancelled' } }
     }

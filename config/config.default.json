@@ -1,5 +1,6 @@
 {
   "agyExecutable": "agy",
+  "agyMode": "accept-edits",
   "maxProcesses": 3,
   "idleProcessTtlMs": 600000,
   "resumeQueueOnRestart": false,

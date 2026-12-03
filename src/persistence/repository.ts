@@ -63,7 +63,8 @@ const messageFields = shape({
   createdAt: date,
   replacesMessageId: nullable(string),
 })
-const message: Predicate = value => object(value) && messageFields(value) && (value.model === undefined || nullable(string)(value.model))
+const message: Predicate = value => object(value) && messageFields(value) && (value.model === undefined || nullable(string)(value.model)) &&
+  (value.readOnly === undefined || boolean(value.readOnly))
 const intent = shape({
   operationId: string,
   kind: oneOf('session.start', 'turn.start', 'turn.steer', 'turn.interrupt', 'approval.reply'),
@@ -84,6 +85,11 @@ const approval = shape({
   kind: oneOf('command', 'file', 'question'),
   scope: json,
   availableDecisions: array(json),
+  options: value => value === undefined || array(shape({
+    optionId: value => typeof value === 'string' && value.length > 0,
+    name: value => value === undefined || string(value),
+    kind: value => value === undefined || string(value),
+  }))(value),
   state: approvalState,
   decision: json,
   createdAt: date,
