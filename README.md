@@ -1,8 +1,8 @@
 # DSH Antigravity Standby
 
-[English](README-en.md) · 当前源码 `0.2.0` · [版本记录](CHANGELOG.md) · DSH Standby 系列
+[English](README-en.md) · 当前源码 `0.2.1` · [版本记录](CHANGELOG.md) · DSH Standby 系列
 
-**适用版本**　DSH `0.3.0-rc.2`，本机官方 `agy >= 1.5.30`。同一个 Web Profile 可以安装 Codex Standby `0.2.0`。使用 DSH `0.2.3-alpha.2` 时请保留 [Antigravity Standby 0.1.3](https://github.com/americano-h/dsh-antigravity-standby/tree/v0.1.3)。下方截图拍摄于 `0.1.0`，部分控件已有调整。
+**适用版本**　DSH `0.3.0-rc.2` 或 `0.3.0-rc.3`，本机官方 `agy >= 1.5.30`。在 `rc.2` 上可与 Codex Standby `0.2.0` 同时安装。使用 DSH `0.2.3-alpha.2` 时请保留 [Antigravity Standby 0.1.3](https://github.com/americano-h/dsh-antigravity-standby/tree/v0.1.3)。下方截图拍摄于 `0.1.0`，部分控件已有调整。
 
 DSH Antigravity Standby 把 DeepSeek Harness 的委派流接到本机官方 Antigravity CLI（`agy`）。主会话照常讨论和分工，执行交给 Antigravity，结果回到原生可续接子会话；下次打开同一子会话，继续原来的 `conversationId`。
 
@@ -136,7 +136,7 @@ DSH Antigravity Standby 把 DeepSeek Harness 的委派流接到本机官方 Anti
 ### 前置条件
 
 - macOS。
-- DSH `0.3.0-rc.2`。
+- DSH `0.3.0-rc.2` 或 `0.3.0-rc.3`。
 - 本机已安装官方 `agy` CLI，版本不低于 `1.5.30`，并完成登录：
 
 ```sh
@@ -148,19 +148,19 @@ agy acp --login
 
 ### 从 npm 安装
 
-先确认 `dsh --version` 返回 `0.3.0-rc.2`。将 [npm 上的 0.2.0](https://www.npmjs.com/package/dsh-antigravity-standby/v/0.2.0) 安装到 Web Profile，然后启动 DSH Web。
+先确认 `dsh --version` 返回 `0.3.0-rc.2` 或 `0.3.0-rc.3`。将 [npm 上的 0.2.1](https://www.npmjs.com/package/dsh-antigravity-standby/v/0.2.1) 安装到 Web Profile，然后启动 DSH Web。
 
 ```sh
-dsh plugin --profile web add dsh-antigravity-standby@0.2.0 --registry=https://registry.npmjs.org
+dsh plugin --profile web add dsh-antigravity-standby@0.2.1 --registry=https://registry.npmjs.org
 dsh web
 ```
 
 ### 安装预编译包
 
-下载 [v0.2.0 安装包](https://raw.githubusercontent.com/americano-h/dsh-antigravity-standby/v0.2.0/deploy/dsh-antigravity-standby-0.2.0.tgz) 并保存在固定目录。以下命令从安装包所在目录执行。克隆仓库后可直接在 `deploy/` 中执行。
+下载 [v0.2.1 安装包](https://raw.githubusercontent.com/americano-h/dsh-antigravity-standby/v0.2.1/deploy/dsh-antigravity-standby-0.2.1.tgz) 并保存在固定目录。以下命令从安装包所在目录执行，克隆仓库后可直接在 `deploy/` 中执行。请保留安装包，升级后重启 DSH Web。
 
 ```sh
-dsh plugin --profile web add "$PWD/dsh-antigravity-standby-0.2.0.tgz"
+dsh plugin --profile web add "$PWD/dsh-antigravity-standby-0.2.1.tgz"
 ```
 
 ### 从源码构建
@@ -174,6 +174,8 @@ npm run install:web
 ```
 
 ### 安装后验证
+
+在 DSH `0.3.0-rc.3` 中，请新建**标准模式**会话进行委派。[内置聊天模式](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.3/packages/bundle/web-app/presets/chat.patch.yml#L23-L26)仅允许网页搜索和抓取。
 
 1. 打开 **设置 → Antigravity Standby**，确认插件已启用；若 DSH 找不到 CLI，填写 `agy` 的绝对路径。
 2. 在主会话选择 **@Antigravity standby**，发送“请只读计算 19 + 22，不修改文件”。主会话应收到 **41**。
@@ -195,13 +197,13 @@ dsh plugin --profile web remove dsh-antigravity-standby
 
 | 项目 | 要求 |
 | --- | --- |
-| DSH | `0.3.0-rc.2` |
-| Node.js | `^24.22.3 || >=26.13.1`（源码构建与检查） |
+| DSH | `0.3.0-rc.2` / `0.3.0-rc.3` |
+| Node.js | `^24.22.3` 或 `>=26.13.1`（源码构建与检查） |
 | Antigravity CLI | 本机官方 `agy >= 1.5.30`，并已登录；可在设置页指定绝对路径 |
 | 平台 | macOS；DSH Web 实测 |
-| 插件版本 | `0.2.0` |
+| 插件版本 | `0.2.1` |
 
-当前包只声明 DSH `0.3.0-rc.2`，未列出的版本不保证可用。升级 DSH 后，先按“安装后验证”跑一遍委派、续问和 `@` 回查，再用于正式任务。
+当前包只声明 DSH `0.3.0-rc.2` 或 `0.3.0-rc.3`，未列出的版本不保证可用。升级 DSH 后，先按“安装后验证”跑一遍委派、续问和 `@` 回查，再用于正式任务。
 
 ## 已知限制
 

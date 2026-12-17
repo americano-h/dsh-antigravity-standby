@@ -1,8 +1,8 @@
 # DSH Antigravity Standby
 
-[简体中文](README.md) · Current source `0.2.0` · [Changelog](CHANGELOG.md) · Part of the DSH Standby family
+[简体中文](README.md) · Current source `0.2.1` · [Changelog](CHANGELOG.md) · Part of the DSH Standby family
 
-**Compatibility**　Use DSH `0.3.0-rc.2` and the official local `agy >= 1.5.30`. Codex Standby `0.2.0` can share the same Web profile. For DSH `0.2.3-alpha.2`, keep [Antigravity Standby 0.1.3](https://github.com/americano-h/dsh-antigravity-standby/tree/v0.1.3). The screenshots show `0.1.0` and some controls have changed.
+**Compatibility**　Use DSH `0.3.0-rc.2` or `0.3.0-rc.3` and the official local `agy >= 1.5.30`. On `rc.2`, Codex Standby `0.2.0` can share the same Web profile. For DSH `0.2.3-alpha.2`, keep [Antigravity Standby 0.1.3](https://github.com/americano-h/dsh-antigravity-standby/tree/v0.1.3). The screenshots show `0.1.0` and some controls have changed.
 
 DSH Antigravity Standby connects DeepSeek Harness delegation to the local official Antigravity CLI (`agy`). You keep planning in the main conversation; Antigravity executes the task, and the result returns to a native resumable child conversation. When you reopen that child, it continues the same `conversationId`.
 
@@ -136,7 +136,7 @@ One profile may host both Codex and Antigravity. They use separate configuration
 ### Requirements
 
 - macOS.
-- DSH `0.3.0-rc.2`.
+- DSH `0.3.0-rc.2` or `0.3.0-rc.3`.
 - The local official `agy` CLI, version `1.5.30` or newer, signed in:
 
 ```sh
@@ -148,19 +148,19 @@ agy acp --login
 
 ### Install from npm
 
-Check that `dsh --version` returns `0.3.0-rc.2`. Install [version 0.2.0 from npm](https://www.npmjs.com/package/dsh-antigravity-standby/v/0.2.0) into the Web profile, then start DSH Web.
+Check that `dsh --version` returns `0.3.0-rc.2` or `0.3.0-rc.3`. Install [version 0.2.1 from npm](https://www.npmjs.com/package/dsh-antigravity-standby/v/0.2.1) into the Web profile, then start DSH Web.
 
 ```sh
-dsh plugin --profile web add dsh-antigravity-standby@0.2.0 --registry=https://registry.npmjs.org
+dsh plugin --profile web add dsh-antigravity-standby@0.2.1 --registry=https://registry.npmjs.org
 dsh web
 ```
 
 ### Install a prebuilt bundle
 
-Download the [v0.2.0 archive](https://raw.githubusercontent.com/americano-h/dsh-antigravity-standby/v0.2.0/deploy/dsh-antigravity-standby-0.2.0.tgz) to a permanent directory. Run the command from that directory or from `deploy/` in a checkout of the tag.
+Download the [v0.2.1 bundle](https://raw.githubusercontent.com/americano-h/dsh-antigravity-standby/v0.2.1/deploy/dsh-antigravity-standby-0.2.1.tgz) to a permanent directory. Run the command from that directory, or from `deploy/` in a checkout of the tag. Keep the archive in place and restart DSH Web after upgrading.
 
 ```sh
-dsh plugin --profile web add "$PWD/dsh-antigravity-standby-0.2.0.tgz"
+dsh plugin --profile web add "$PWD/dsh-antigravity-standby-0.2.1.tgz"
 ```
 
 ### Build from source
@@ -174,6 +174,8 @@ npm run install:web
 ```
 
 ### Verify the install
+
+On DSH `0.3.0-rc.3`, start a **Standard** session for delegation. The [built-in Chat preset](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.3/packages/bundle/web-app/presets/chat.patch.yml#L23-L26) allows only web search and fetch.
 
 1. Open **Settings → Antigravity Standby** and confirm the plugin is enabled. If DSH cannot find the CLI, set the absolute path to `agy`.
 2. In the main conversation, select **@Antigravity standby** and send "Calculate 19 + 22 without changing any files." The parent should receive **41**.
@@ -194,13 +196,13 @@ Keep your existing profile and local CLI conversation data when upgrading.
 
 | Item | Requirement |
 | --- | --- |
-| DSH | `0.3.0-rc.2` |
-| Node.js | `^24.22.3 || >=26.13.1` (source build and checks) |
+| DSH | `0.3.0-rc.2` / `0.3.0-rc.3` |
+| Node.js | `^24.22.3` or `>=26.13.1` (source build and checks) |
 | Antigravity CLI | Local official `agy >= 1.5.30`, signed in; an absolute path can be set in settings |
 | Platform | macOS; verified in DSH Web |
-| Plugin version | `0.2.0` |
+| Plugin version | `0.2.1` |
 
-This bundle declares only DSH `0.3.0-rc.2`; unlisted versions are not guaranteed. After upgrading DSH, rerun delegation, follow-up, and `@` lookup from "Verify the install" before using the plugin for real work.
+The bundle supports these two DSH versions. Other versions are unverified. After upgrading DSH, rerun delegation, follow-up, and `@` lookup from "Verify the install" before using the plugin for real work.
 
 ## Known limitations
 
