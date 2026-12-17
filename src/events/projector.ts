@@ -16,6 +16,7 @@ function turnFailureCode(error: unknown): string {
   if (!error || typeof error !== 'object') return 'AGY_TURN_FAILED'
   const raw = error as Record<string, unknown>
   if (typeof raw.code === 'string' && Object.hasOwn(acpTurnFailureMessages, raw.code)) return raw.code
+  if (raw.code === 'antigravityStandby/THREAD_NOT_FOUND') return 'THREAD_NOT_FOUND'
   if (raw.code === -32000 || raw.code === 'antigravityStandby/AUTH_REQUIRED' || (typeof raw.message === 'string' && /auth/i.test(raw.message))) return 'AUTH_REQUIRED'
   if (typeof raw.message === 'string' && /model/i.test(raw.message) && /not found|unavailable|invalid/i.test(raw.message)) return 'MODEL_UNAVAILABLE'
   return 'AGY_TURN_FAILED'

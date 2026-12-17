@@ -18,14 +18,8 @@ export interface MentionSnapshot<Row extends MentionCandidateRow = MentionCandid
   highlight?: { source: string; index: number } | null
 }
 
-/**
- * Pure coexistence reconciler for `@` mentions:
- * - When Codex Standby's group is present, annotate Antigravity children in Codex's group
- *   with `name: 'Antigravity'` (gray suffix) and deduplicate without emitting a second
- *   "Other conversations" toggle.
- * - When Codex Standby is absent/disabled, group direct children first (with gray backend
- *   suffixes) and move non-child sessions from `reference` into `otherSource`.
- */
+// A mention is serialized by the source that owns it. Keep Antigravity's
+// rows in our group and let Codex own the shared Other conversations toggle.
 export function reconcileMentionGroups<Row extends MentionCandidateRow>(
   menu: MentionSnapshot<Row>,
   params: {
@@ -36,31 +30,41 @@ export function reconcileMentionGroups<Row extends MentionCandidateRow>(
 ): { nextGroups: MentionSnapshot<Row>['groups']; nextHighlight: MentionSnapshot<Row>['highlight']; others?: readonly Row[] } | null {
   if (!menu.open || menu.hit?.trigger !== '@') return null
 
+  // Both delegation sources normally supply their own section heading.
+  const codexEntry = menu.groups.find(g => g.source === 'Standby')
+  const agyEntry = menu.groups.find(g => g.source === 'Antigravity Standby')
+  if (codexEntry?.items.length && agyEntry?.items.some(item => item.section === 'Standby')) {
+    const nextGroups = menu.groups.map(group => group === agyEntry
+      ? { ...group, items: group.items.map(item => ({ ...item, section: undefined })) } : group)
+    const nested = reconcileMentionGroups({ ...menu, groups: nextGroups }, params)
+    return nested ?? { nextGroups, nextHighlight: menu.highlight }
+  }
+
   const codexGroup = menu.groups.find(g => g.source === codexSource)
-  if (codexGroup) {
-    let changed = false
-    const seenIds = new Set(codexGroup.items.map(item => item.value).filter((v): v is string => typeof v === 'string'))
-    const nextGroups = menu.groups.map(group => {
-      if (group === codexGroup) {
-        const items = group.items.map(item => {
-          if (item.value && params.antigravityIds.has(item.value) && item.name !== 'Antigravity') {
-            changed = true
-            return { ...item, name: 'Antigravity' } as Row
-          }
-          return item
-        })
-        return { ...group, items }
+  const ownGroup = menu.groups.find(g => g.source === currentSource)
+  if (codexGroup?.status === 'pending' || ownGroup?.status === 'pending') return null
+  if (codexGroup?.items.some(row => row.value === 'expand') && ownGroup) {
+    const keep = (row: Row) => !!row.value && params.antigravityIds.has(row.value)
+    const own = ownGroup.items.filter(keep)
+    const ids = new Set(own.map(row => row.value))
+    const shared = codexGroup.items.filter(row => !ids.has(row.value))
+      .map(row => own.length && row.section ? { ...row, section: undefined } : row)
+    if (shared.length === codexGroup.items.length && shared.every((row, index) => row === codexGroup.items[index]) &&
+        own.length === ownGroup.items.length) return null
+    let nextHighlight = menu.highlight
+    if (nextHighlight && [codexSource, currentSource].includes(nextHighlight.source)) {
+      const original = nextHighlight.source === currentSource ? ownGroup : codexGroup
+      const selected = original.items[nextHighlight.index]
+      if (selected) {
+        const source = ids.has(selected.value) ? currentSource : codexSource
+        const next = source === currentSource ? own : shared
+        const index = next.findIndex(row => row.value === selected.value)
+        nextHighlight = index < 0 ? null : { source, index }
       }
-      if (group.source === currentSource) {
-        const filtered = group.items.filter(item => !item.value || !seenIds.has(item.value))
-        if (filtered.length !== group.items.length) {
-          changed = true
-          return { ...group, items: filtered }
-        }
-      }
-      return group
-    })
-    return changed ? { nextGroups, nextHighlight: menu.highlight } : null
+    }
+    const nextGroups = menu.groups.map(g => g === codexGroup ? { ...g, items: shared }
+      : g === ownGroup ? { ...g, items: own } : g)
+    return { nextGroups, nextHighlight }
   }
 
   if (!menu.groups.some(g => g.source === currentSource && g.items.some(row => row.value === 'expand'))) return null

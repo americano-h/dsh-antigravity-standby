@@ -14,7 +14,8 @@ function ApprovalCard({ approval, onChoose, t }: { approval: PendingApproval; on
   const scope = approval.scope
   const tool = scope && typeof scope === 'object' && !Array.isArray(scope) ? scope : {}
   const title = [tool.title, tool.name, tool.kind].find(value => typeof value === 'string' && value.trim()) as string | undefined
-  const details = tool.rawInput ?? tool.locations
+  const details = { autoReview: tool.autoReview, locations: tool.locations, input: tool.rawInput, changes: tool.content }
+  const limited = approval.options.some(option => option.kind !== 'allow_once' && option.kind !== 'reject_once')
   async function choose(optionId: string) {
     setBusy(true); setError(undefined)
     try { await onChoose(optionId) }
@@ -25,11 +26,12 @@ function ApprovalCard({ approval, onChoose, t }: { approval: PendingApproval; on
   }}>
     <strong>{t('Antigravity approval requested')} · {approval.childName}</strong>
     {title && <div style={{ overflowWrap: 'anywhere' }}>{title}</div>}
-    {details !== undefined && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 140, overflow: 'auto' }}>
-      {typeof details === 'string' ? details : JSON.stringify(details, null, 2)}
+    {Object.values(details).some(value => value != null) && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 140, overflow: 'auto' }}>
+      {JSON.stringify(details, null, 2)}
     </pre>}
+    {limited && <div>{t('Only one-time decisions are available here.')}</div>}
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
-      {approval.options.map(option => <Button key={option.optionId} type="button" disabled={busy}
+      {approval.options.map(option => <Button key={option.optionId} type="button" disabled={busy || (option.kind !== 'allow_once' && option.kind !== 'reject_once')}
         onClick={() => void choose(option.optionId)}>{option.name || option.optionId}</Button>)}
     </div>
     {error != null && <div role="alert">{failureText(error, t)}</div>}

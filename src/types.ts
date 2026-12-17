@@ -93,6 +93,7 @@ export interface StandbyRecord extends ParentIdentity {
 
 export interface MessageRecord {
   model?: string | null
+  delegatedPermission?: ChildPermission
   readOnly?: boolean
   messageId: MessageId
   agentId: AgentId
@@ -288,8 +289,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
 }
 
 export type StandbySandbox = 'read-only' | 'workspace-write'
-export interface CreateInput { request_id: string; name: string; prompt: string; sandbox?: StandbySandbox }
-export interface SendInput { request_id: string; agent_id: string; message: string; delivery_mode?: 'queue' | 'steer'; resume_queue?: boolean; readOnly?: boolean }
+export interface CreateInput { request_id: string; name: string; prompt: string; sandbox?: StandbySandbox; delegatedPermission?: ChildPermission }
+export interface SendInput { request_id: string; agent_id: string; message: string; delivery_mode?: 'queue' | 'steer'; resume_queue?: boolean; readOnly?: boolean; delegatedPermission?: ChildPermission }
 export interface QueueInput { request_id: string; agent_id: string; action: 'pause' | 'resume' | 'cancel'; message_id?: string }
 export interface ApprovalInput { request_id: string; agent_id: string; approval_id: string; decision: JsonValue }
 export interface MutationInput { request_id: string; agent_id: string }

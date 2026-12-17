@@ -4,6 +4,7 @@
     "description": "Постоянные обсуждения с Antigravity CLI, ход выполнения, уточнения и архив"
   },
   "ui": {
+    "Only one-time decisions are available here.": "Здесь доступны только разовые решения.",
     "Read only": "Только чтение",
     "Workspace write": "Изменения в рабочей области",
     "Full access": "Полный доступ",
@@ -15,7 +16,7 @@
     "Auto": "Автоматически",
     "Plan": "План",
     "Antigravity CLI execution mode": "Режим выполнения Antigravity CLI",
-    "Read-only turns use Plan. Auto availability depends on the CLI session.": "Ходы только для чтения используют режим «План». Доступность автоматического режима зависит от сеанса CLI.",
+    "Read-only turns use Plan. The CLI can act without asking, so use an isolated environment for strict read-only access. Workspace write limits Auto to Accept Edits.": "В режиме чтения используется Plan. CLI может действовать без подтверждения. Для строгого запрета записи используйте изолированную среду. При разрешении записи в рабочей области вместо Auto используется Accept Edits.",
     "Antigravity approval requested": "Antigravity запрашивает разрешение",
     "Reconnecting to Antigravity approvals": "Восстановление подключения к запросам Antigravity",
     "Child conversations": "Диалоги",
@@ -77,7 +78,7 @@
     "Disconnected; showing saved activity": "Связь потеряна. Показаны сохранённые действия",
     "Connecting to live updates": "Подключение к обновлениям",
     "Updated": "Обновлено",
-    "Install official Antigravity CLI (agy >= 1.5.18) and sign in via agy acp --login. If installed, check agyExecutable, reload the plugin, and inspect to retry.": "Установите Antigravity CLI (agy >= 1.5.18) и выполните agy acp --login. Проверьте agyExecutable перед повтором.",
+    "Install official Antigravity CLI (agy >= 1.5.30) and sign in via agy acp --login. If installed, check agyExecutable, reload the plugin, and inspect to retry.": "Установите Antigravity CLI (agy >= 1.5.30) и выполните agy acp --login. Проверьте agyExecutable перед повтором.",
     "Run agy acp --login in your terminal to authenticate before resuming.": "Перед продолжением выполните agy acp --login в терминале.",
     "Queue is paused; explicitly resume to continue.": "Очередь приостановлена. Возобновите её для продолжения.",
     "Waiting for available execution capacity.": "Ожидание свободных ресурсов.",

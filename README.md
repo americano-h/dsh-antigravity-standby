@@ -1,6 +1,8 @@
 # DSH Antigravity Standby
 
-[English](README-en.md) · 当前源码 `0.1.3` · [版本记录](CHANGELOG.md) · DSH Standby 系列
+[English](README-en.md) · 当前源码 `0.2.0` · [版本记录](CHANGELOG.md) · DSH Standby 系列
+
+**适用版本**　DSH `0.3.0-rc.2`，本机官方 `agy >= 1.5.30`。同一个 Web Profile 可以安装 Codex Standby `0.2.0`。使用 DSH `0.2.3-alpha.2` 时请保留 [Antigravity Standby 0.1.3](https://github.com/americano-h/dsh-antigravity-standby/tree/v0.1.3)。下方截图拍摄于 `0.1.0`，部分控件已有调整。
 
 DSH Antigravity Standby 把 DeepSeek Harness 的委派流接到本机官方 Antigravity CLI（`agy`）。主会话照常讨论和分工，执行交给 Antigravity，结果回到原生可续接子会话；下次打开同一子会话，继续原来的 `conversationId`。
 
@@ -26,7 +28,7 @@ DSH Antigravity Standby 把 DeepSeek Harness 的委派流接到本机官方 Anti
 ### 本插件的定位
 
 - 适合：主线讨论在 DSH，执行交给 Antigravity；需要多轮审阅、追问和续接；希望结果自动回到主会话。
-- 也适合：需要明确的只读轮次、进程级沙箱和可回收的 CLI 进程树。
+- 也适合：需要规划、读代码和多轮追问。
 - 不适合：只想跑一条一次性 shell 命令，或本机没有可用的 `agy` 登录。
 
 ## 系列共性
@@ -73,7 +75,7 @@ DSH Antigravity Standby 把 DeepSeek Harness 的委派流接到本机官方 Anti
 
 子会话默认继承主会话的 DSH 权限。子会话输入栏左下角可以选择「仅可查看」「工作区域内修改」「完全权限」或「自动审查权限」，也可以恢复继承。选项作用于该原生子会话，后续轮次按最新设置处理。自动审查权限取决于 DSH 是否启用了对应的权限预设。
 
-当 `agy` 请求当前权限范围无法自动处理的操作时，主会话和该子会话的输入栏上方同时显示审批卡片。卡片保留 CLI 提供的选项名称和顺序。任一端先提交后，另一端的同一张卡片随即消失。明确只读的单轮使用 `Plan`，并拒绝写入和执行类的审批请求。
+委派权限只作用于本轮。`agy` 请求人工确认时，主会话与子会话共用一张审批卡。卡片显示 CLI 提供的操作范围、审查信息和原始选项。仅可单次允许或拒绝，先提交的有效决定生效。明确只读时强制 Plan 并拒绝非读取或搜索的请求。
 
 当审批被拒后 agy 提前结束且没有返回正文，插件会在原会话中用 `Plan` 补问一次已有结果。补问仍空时，本轮回报 `AGY_PERMISSION_DENIED`。普通空结果继续使用 `EMPTY_FINAL_OUTPUT`。
 
@@ -101,7 +103,9 @@ DSH Antigravity Standby 把 DeepSeek Harness 的委派流接到本机官方 Anti
 
 首轮建立会话并持久化 `conversationId`；后续轮次和跨重启恢复都用同一 ID 续接。模型和推理强度在同一个 ACP 会话内按轮切换。无法确认投递、会话丢失或权限改变时会明确提示，由你决定下一步，而不是擅自重发。
 
-### 3. 只读轮次的双重防护
+### 3. 只读轮次的限制
+
+**权限边界**　`agy` 自行执行的动作可能没有审批请求。实测 `1.5.31` 的 Default 曾直接写入工作区旁的临时目录。Plan 加拒批只提供有限的只读约束，无法保证文件系统隔离。需要严格隔离时请使用独立的受限环境。权限为工作区写入时，Auto 会降为 Accept Edits。切换模型后，仅向 CLI 提交当次可用的推理档位。
 
 - 明确只读的任务同时使用 ACP `plan` 和插件侧的审批校验。
 - 写入与执行请求按轮次约束和子会话权限处理。需要用户选择的请求会出现在主、子会话。
@@ -114,7 +118,7 @@ DSH Antigravity Standby 把 DeepSeek Harness 的委派流接到本机官方 Anti
 
 ### 5. 进程树回收
 
-释放连接时先关闭 `stdin`，让 `agy` 及其内置 Language Server 优雅退出，再回收完整进程树。实测残留进程数为 0。停止、归档、重载或 DSH 退出都走同一回收路径。
+回收时先关闭 `stdin`，再等待进程树退出。
 
 ### 6. 与家族其他后端并存
 
@@ -122,7 +126,7 @@ DSH Antigravity Standby 把 DeepSeek Harness 的委派流接到本机官方 Anti
 
 ### 7. 适用与不适用
 
-- 适合需要明确沙箱边界、只读审查、进程可回收的多轮任务。
+- 适合需要代码审查、进程可回收的多轮任务。
 - 适合已经在使用 `agy`、希望把它的模型和推理档位带进 DSH 委派流的用户。
 - 不适合把 CLI 当作无状态的一次性命令执行器。
 - 不适合在 DSH 退出后仍需持续运行的后台任务。
@@ -132,8 +136,8 @@ DSH Antigravity Standby 把 DeepSeek Harness 的委派流接到本机官方 Anti
 ### 前置条件
 
 - macOS。
-- DSH `0.2.3-alpha.2`。
-- 本机已安装官方 `agy` CLI，版本不低于 `1.5.18`，并完成登录：
+- DSH `0.3.0-rc.2`。
+- 本机已安装官方 `agy` CLI，版本不低于 `1.5.30`，并完成登录：
 
 ```sh
 agy --version
@@ -142,41 +146,32 @@ agy acp --login
 
 - 从源码构建时，使用 [package.json](package.json) 要求的 Node.js 版本。
 
-### 方式一：从 npm 安装
+### 从 npm 安装
 
-以下命令安装 `0.1.3`。在 DSH 的「插件 → 添加插件」中输入 `dsh-antigravity-standby`，或使用以下命令。
-
-```sh
-dsh plugin --profile web add dsh-antigravity-standby@0.1.3 --registry=https://registry.npmjs.org
-```
-
-### 方式二：预编译安装包
-
-下载 [v0.1.3 预编译安装包](https://raw.githubusercontent.com/americano-h/dsh-antigravity-standby/v0.1.3/deploy/dsh-antigravity-standby-0.1.3.tgz)，或使用仓库内的 `deploy/dsh-antigravity-standby-0.1.3.tgz`。请把安装包保存在固定路径，并使用绝对路径安装：
+先确认 `dsh --version` 返回 `0.3.0-rc.2`。将 [npm 上的 0.2.0](https://www.npmjs.com/package/dsh-antigravity-standby/v/0.2.0) 安装到 Web Profile，然后启动 DSH Web。
 
 ```sh
-dsh plugin --profile web add /absolute/path/to/dsh-antigravity-standby-0.1.3.tgz
+dsh plugin --profile web add dsh-antigravity-standby@0.2.0 --registry=https://registry.npmjs.org
+dsh web
 ```
 
-仓库克隆方式：
+### 安装预编译包
+
+下载 [v0.2.0 安装包](https://raw.githubusercontent.com/americano-h/dsh-antigravity-standby/v0.2.0/deploy/dsh-antigravity-standby-0.2.0.tgz) 并保存在固定目录。以下命令从安装包所在目录执行。克隆仓库后可直接在 `deploy/` 中执行。
 
 ```sh
-git clone https://github.com/americano-h/dsh-antigravity-standby.git
-cd dsh-antigravity-standby
-dsh plugin --profile web add "$PWD/deploy/dsh-antigravity-standby-0.1.3.tgz"
+dsh plugin --profile web add "$PWD/dsh-antigravity-standby-0.2.0.tgz"
 ```
 
-### 方式三：从源码构建安装
+### 从源码构建
 
-以下命令构建并安装当前源码版本 `0.1.3`。
+在仓库根目录执行。脚本生成 `release/` 安装包并校验 Web Profile 中的宿主端和客户端文件。
 
 ```sh
 pnpm install --frozen-lockfile
 npm run check
 npm run install:web
 ```
-
-`npm run check` 会生成绑定、检查类型并构建宿主端与 Web 客户端；本地存在测试文件时也会运行自动化测试。`install:web` 只安装到隔离的 `web` Profile。
 
 ### 安装后验证
 
@@ -194,27 +189,27 @@ npm run install:web
 dsh plugin --profile web remove dsh-antigravity-standby
 ```
 
-其中 `web` 按实际 Profile 替换。
+升级时保留原有 Profile 和本机 CLI 会话数据。
 
 ## DSH 版本适配
 
 | 项目 | 要求 |
 | --- | --- |
-| DSH | `0.2.3-alpha.2`（唯一验证基线） |
-| Node.js | `^24.22.3 || >=25.0.0`（源码构建与检查） |
-| Antigravity CLI | 本机官方 `agy >= 1.5.18`，并已登录；可在设置页指定绝对路径 |
+| DSH | `0.3.0-rc.2` |
+| Node.js | `^24.22.3 || >=26.13.1`（源码构建与检查） |
+| Antigravity CLI | 本机官方 `agy >= 1.5.30`，并已登录；可在设置页指定绝对路径 |
 | 平台 | macOS；DSH Web 实测 |
-| 插件版本 | `0.1.3` |
+| 插件版本 | `0.2.0` |
 
-当前包只声明 DSH `0.2.3-alpha.2`，未列出的版本不保证可用。升级 DSH 后，先按“安装后验证”跑一遍委派、续问和 `@` 回查，再用于正式任务。
+当前包只声明 DSH `0.3.0-rc.2`，未列出的版本不保证可用。升级 DSH 后，先按“安装后验证”跑一遍委派、续问和 `@` 回查，再用于正式任务。
 
 ## 已知限制
 
 - 需要本机 `agy` 保持可用并已登录；认证、额度和模型可用性由 Antigravity 侧决定。
-- 目前只在 macOS 的 DSH Web 上完成交互验证，Desktop 与其他平台未纳入验证范围。
+- 自动化联调覆盖 macOS DSH Web 的部分场景，仍需真人验收。
 - DSH 退出后不会继续运行 CLI 轮次；不提供托管服务、多机同步或接管 DSH 之外的 Antigravity 会话。
 - `agy` 的对话历史由本机 CLI 保存；清理本地数据会导致旧子会话无法续接。
-- 按隔离 Web Profile 验证和安装。开发版内容不应写入 Desktop Profile。
+- 本版验证范围为隔离 Web Profile，未验证 Desktop。
 
 ## 反馈与链接
 

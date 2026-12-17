@@ -1,7 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { randomUUID } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
-import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { StandbyHost } from '../host/adapter.ts'
 import { canonical, decodeCursor, digest, encodeCursor, fail, pageLimit } from '../host/seams.ts'
 import type { StandbyRepository } from '../persistence/repository.ts'
@@ -98,7 +97,7 @@ export class StandbyService {
     for (const document of this.repository.list()) {
       const dirty = !!document.record.activeTurnId || document.intents.some(intent => intent.state === 'prepared' || intent.state === 'unknown')
       const execution = dirty || document.record.execution === 'recovery_required' ? 'recovery_required' : document.record.execution === 'unavailable' ? 'unavailable' : 'paused'
-      const facts: CommitInput['facts'] = [{ type: 'execution.changed', execution, queuePaused: true, parentFrozen: this.dependencies.host.archived(document.record.parentSessionId) }]
+      const facts: CommitInput['facts'] = [{ type: 'execution.changed', execution, queuePaused: true, parentFrozen: this.dependencies.host.archived(document.record.parentSessionId) || (!!document.record.nativeChild && this.dependencies.host.archived(document.record.agentId)) }]
       for (const message of document.messages) if (message.state === 'dispatch_prepared') facts.push({ type: 'message.delivery', messageId: message.messageId, state: 'delivery_unknown' })
       for (const approval of document.approvals) if (approval.state === 'pending' || approval.state === 'reply_prepared') facts.push({ type: 'approval.changed', approvalId: approval.approvalId, state: 'expired' })
       for (const intent of document.intents) if (intent.state === 'prepared') facts.push({ type: 'intent.settled', operationId: intent.operationId, state: 'unknown' })
@@ -113,7 +112,8 @@ export class StandbyService {
         repository: this.repository, factory: this.dependencies.factory, config: this.dependencies.config,
         projector: this.projector, approvals: this.approvals, scheduler: this.scheduler,
         childPermission: this.dependencies.host.childPermission,
-        archived: parentId => this.dependencies.host.archived(parentId), onError: (agentId, stage, error) => this.report(agentId, stage, error),
+        archived: parentId => this.dependencies.host.archived(parentId) ||
+          (!!this.repository.get(id).record.nativeChild && this.dependencies.host.archived(id)), onError: (agentId, stage, error) => this.report(agentId, stage, error),
       })
       this.controllers.set(id, controller)
     }
@@ -155,7 +155,7 @@ export class StandbyService {
       fail('AGENT_ARCHIVED', 'Parent session is archived.', 'parent.archive')
     }
     const document = id ? this.owned(parent, id) : undefined
-    if (document && (document.record.lifecycle === 'archived' || document.record.parentFrozen)) fail('AGENT_ARCHIVED', 'Standby is archived or frozen.', 'lifecycle')
+    if (document && (document.record.lifecycle === 'archived' || document.record.parentFrozen || (document.record.nativeChild && this.dependencies.host.archived(document.record.agentId)))) fail('AGENT_ARCHIVED', 'Standby is archived or frozen.', 'lifecycle')
     if (document && document.record.agyHomeFingerprint !== this.dependencies.host.agyHomeFingerprint) fail('AUTH_REQUIRED', 'Antigravity CLI Home changed; original session mapping was retained.', 'runtime.home')
     try {
       if (await realpath(parent.cwdRealpath) !== parent.cwdRealpath || !(await stat(parent.cwdRealpath)).isDirectory()) fail('WORKSPACE_UNAVAILABLE', 'Workspace path changed.', 'workspace')
@@ -186,7 +186,7 @@ export class StandbyService {
     return this.serialize(async () => {
       this.name(input.name); this.text(input.prompt)
       const sandbox = input.sandbox ?? 'read-only'
-      const request = this.request(parent, 'create', input.request_id, { name: input.name, prompt: input.prompt, ...(childId ? { childId, readOnly: !!readOnly } : {}), ...(input.sandbox ? { sandbox } : {}) })
+      const request = this.request(parent, 'create', input.request_id, { name: input.name, prompt: input.prompt, ...(childId ? { childId, readOnly: !!readOnly, ...(input.delegatedPermission && { delegatedPermission: input.delegatedPermission }) } : {}), ...(input.sandbox ? { sandbox } : {}) })
       if (request.previous) { this.owned(parent, request.previous.agentId); return request.previous }
       this.requireEnabled()
       await this.writable(parent)
@@ -201,7 +201,8 @@ export class StandbyService {
       }
       const message = this.newMessage(agentId, input.request_id, input.prompt, source, 'queue')
       if (childId) {
-        message.readOnly = !!readOnly
+        message.readOnly = !!readOnly || sandbox === 'read-only'
+        if (input.delegatedPermission) message.delegatedPermission = input.delegatedPermission
         message.model = childModel(this.dependencies.config, parent.parentSessionId, childId)
       }
       const receipt: WriteReceipt = { requestId: input.request_id as RequestId, agentId, messageId: message.messageId, accepted: true, deliveryState: 'queued', revision: 1 }
@@ -219,16 +220,16 @@ export class StandbyService {
   /** The exact native session id is also the bridge id. */
   async runInChild(parent: ParentIdentity, childId: string, input: CreateInput, signal: AbortSignal, readOnly = false, source: MessageRecord['source'] = 'parent_agent'): Promise<TurnOutcome> {
     signal.throwIfAborted()
+    readOnly ||= input.sandbox !== 'workspace-write' || input.delegatedPermission === 'read-only'
     const existing = this.repository.list().find(doc => doc.record.agentId === childId)
     let receipt: WriteReceipt
     if (existing) {
       const doc = this.owned(parent, childId)
       if (!doc.record.nativeChild) fail('ACCESS_DENIED', 'Child binding mismatch.', 'bridge')
-      readOnly ||= input.sandbox !== 'workspace-write'
       const first = doc.messages[0]
       receipt = first?.requestId === input.request_id
         ? await this.create(parent, input, source, childId, readOnly)
-        : await this.send(parent, { agent_id: childId, request_id: input.request_id, message: input.prompt, delivery_mode: 'queue', resume_queue: true, readOnly }, source)
+        : await this.send(parent, { agent_id: childId, request_id: input.request_id, message: input.prompt, delivery_mode: 'queue', resume_queue: true, readOnly, delegatedPermission: input.delegatedPermission }, source)
     } else {
       receipt = await this.create(parent, input, source, childId, readOnly)
     }
@@ -253,18 +254,21 @@ export class StandbyService {
     }
   }
 
-  nativeOutcome(childId: string, parentId: string, hostTurnSeq: number): TurnOutcome | undefined {
-    let document: StandbyDocument
-    try {
-      document = this.repository.get(childId)
-    } catch (error) {
-      if (error instanceof RemoteError && error.code === 'antigravityStandby/THREAD_NOT_FOUND') return
-      throw error
-    }
-    if (!document.record.nativeChild || document.record.parentSessionId !== parentId) return
-    const message = document.messages.find(entry => entry.source === 'parent_agent' && entry.requestId === `${childId}:${hostTurnSeq}`)
-    if (!message) return
-    return document.outcomes.find(outcome => outcome.turnId === (message.agyTurnId ?? 'startup:' + message.messageId))
+  /** Claim a parent-issued result before waking the parent. An uncertain delivery is never replayed. */
+  claimNativeOutcome(parent: ParentIdentity, childId: string, hostTurnSeq: number): Promise<TurnOutcome | null | undefined> {
+    return this.serialize(async () => {
+      const found = this.repository.list().find(doc => doc.record.agentId === childId)
+      if (!found?.record.nativeChild) return
+      const doc = this.owned(parent, childId)
+      const message = doc.messages.find(row => row.source === 'parent_agent' && row.requestId === childId + ':' + hostTurnSeq)
+      if (!message) return
+      const outcome = doc.outcomes.find(row => row.turnId === (message.agyTurnId ?? 'startup:' + message.messageId))
+      const notice = outcome && doc.notifications.find(row => row.turnId === outcome.turnId)
+      if (!outcome || !notice) return
+      if (notice.state !== 'pending') return null
+      await this.repository.commit(doc.record.agentId, { facts: [{ type: 'result.claimed', completionId: notice.completionId }] })
+      return outcome
+    })
   }
 
   /**
@@ -312,7 +316,7 @@ export class StandbyService {
   send(parent: ParentIdentity, input: SendInput, source: MessageRecord['source']): Promise<WriteReceipt> {
     return this.serialize(async () => {
       this.text(input.message)
-      const request = this.request(parent, 'send', input.request_id, { agent_id: input.agent_id, message: input.message, delivery_mode: input.delivery_mode ?? 'queue', resume_queue: input.resume_queue ?? false, ...(input.readOnly === undefined ? {} : { readOnly: input.readOnly }) })
+      const request = this.request(parent, 'send', input.request_id, { agent_id: input.agent_id, message: input.message, delivery_mode: input.delivery_mode ?? 'queue', resume_queue: input.resume_queue ?? false, ...(input.readOnly === undefined ? {} : { readOnly: input.readOnly }), ...(input.delegatedPermission && { delegatedPermission: input.delegatedPermission }) })
       if (request.previous) { this.owned(parent, input.agent_id); return request.previous }
       this.requireEnabled()
       const document = (await this.writable(parent, input.agent_id))!
@@ -322,6 +326,7 @@ export class StandbyService {
       const mode: 'queue' = 'queue'
       const message = this.newMessage(document.record.agentId, input.request_id, input.message, source, mode)
       if (input.readOnly !== undefined) message.readOnly = input.readOnly
+      if (input.delegatedPermission) message.delegatedPermission = input.delegatedPermission
       if (document.record.nativeChild) message.model = childModel(this.dependencies.config, parent.parentSessionId, input.agent_id)
       message.enqueuedSeq = document.record.nextEventSeq
       const receipt: WriteReceipt = { requestId: input.request_id as RequestId, agentId: document.record.agentId, messageId: message.messageId, accepted: true, deliveryState: 'queued', revision: document.record.revision + 1 }
@@ -545,13 +550,14 @@ export class StandbyService {
   }
 
   async freezeParent(parentSessionId: string): Promise<void> {
-    for (const document of this.repository.list()) if (document.record.parentSessionId === parentSessionId && !document.record.parentFrozen) await this.controller(document.record.agentId).freezeParent()
+    for (const document of this.repository.list()) if ((document.record.parentSessionId === parentSessionId || (document.record.nativeChild && document.record.agentId === parentSessionId)) && !document.record.parentFrozen) await this.controller(document.record.agentId).freezeParent()
   }
 
   private async thawParent(parentSessionId: string): Promise<void> {
     for (const document of this.repository.list()) {
       if (document.record.parentSessionId !== parentSessionId || !document.record.parentFrozen) continue
       if (this.dependencies.host.archived(parentSessionId)) return
+      if (document.record.nativeChild && this.dependencies.host.archived(document.record.agentId)) continue
       await this.controller(document.record.agentId).thawParent()
     }
   }
@@ -566,6 +572,11 @@ export class StandbyService {
             catch (error) { this.report(doc.record.agentId, 'report.retry', error) }
           }
         }
+      }
+    }
+    for (const { record } of documents) {
+      if (record.nativeChild && !record.parentFrozen && this.dependencies.host.archived(record.agentId)) {
+        await this.controller(record.agentId).freezeParent()
       }
     }
     const parents = new Set(documents.map(document => document.record.parentSessionId))

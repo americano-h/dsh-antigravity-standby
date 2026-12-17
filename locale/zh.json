@@ -4,6 +4,7 @@
     "description": "持续 Antigravity CLI 协作，支持实时进度、追问和归档"
   },
   "ui": {
+    "Only one-time decisions are available here.": "此处仅支持单次批准或拒绝。",
     "Read only": "仅可查看",
     "Workspace write": "工作区域内修改",
     "Full access": "完全权限",
@@ -15,7 +16,7 @@
     "Auto": "自动",
     "Plan": "计划",
     "Antigravity CLI execution mode": "Antigravity CLI 执行模式",
-    "Read-only turns use Plan. Auto availability depends on the CLI session.": "只读轮次使用计划模式。自动模式的可用性取决于 CLI 会话。",
+    "Read-only turns use Plan. The CLI can act without asking, so use an isolated environment for strict read-only access. Workspace write limits Auto to Accept Edits.": "只读轮次使用计划模式。CLI 可能自行执行操作，严格只读请使用隔离环境。工作区写入权限下，自动模式会降为接受编辑。",
     "Antigravity approval requested": "Antigravity 请求审批",
     "Reconnecting to Antigravity approvals": "正在重新连接 Antigravity 审批",
     "Child conversations": "对话",
@@ -77,7 +78,7 @@
     "Disconnected; showing saved activity": "连接断开，正在显示已保存活动",
     "Connecting to live updates": "正在连接实时更新",
     "Updated": "更新于",
-    "Install official Antigravity CLI (agy >= 1.5.18) and sign in via agy acp --login. If installed, check agyExecutable, reload the plugin, and inspect to retry.": "请确认已安装官方 Antigravity CLI（agy >= 1.5.18）并通过 agy acp --login 登录。若已安装，请检查 agyExecutable 设置并重载插件后核对恢复。",
+    "Install official Antigravity CLI (agy >= 1.5.30) and sign in via agy acp --login. If installed, check agyExecutable, reload the plugin, and inspect to retry.": "请确认已安装官方 Antigravity CLI（agy >= 1.5.30）并通过 agy acp --login 登录。若已安装，请检查 agyExecutable 设置并重载插件后核对恢复。",
     "Run agy acp --login in your terminal to authenticate before resuming.": "请在终端运行 agy acp --login 完成登录后再恢复。",
     "Queue is paused; explicitly resume to continue.": "队列暂停，请明确恢复以继续。",
     "Waiting for available execution capacity.": "等待可用执行容量。",

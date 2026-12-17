@@ -1,3 +1,4 @@
+import type {} from '@deepseek-ai/dsh-subprocess'
 import type { Context } from '@deepseek-ai/cordis'
 import { fail } from '../host/seams.ts'
 import type { AgyLaunchOptions } from './adapter.ts'
@@ -11,10 +12,10 @@ export interface ResolvedRuntime {
 }
 
 const defaultTimeouts: RuntimeTimeouts = { queryMs: 30_000 }
-const installHint = '未找到可用的本地 Antigravity CLI（agy >= 1.5.18）。请先安装官方 agy CLI 并运行 agy acp --login。'
+const installHint = '未找到可用的本地 Antigravity CLI（agy >= 1.5.30）。请先安装官方 agy CLI 并运行 agy acp --login。'
 
-export const MIN_VERIFIED_AGY_VERSION = '1.5.18'
-export const MAX_VERIFIED_AGY_VERSION = '1.5.18'
+export const MIN_VERIFIED_AGY_VERSION = '1.5.30'
+export const MAX_VERIFIED_AGY_VERSION = '1.5.31'
 
 /** Resolves the local official `agy` binary and checks its semver against BKD-03. */
 export function createRuntimeResolver(subprocess: Subprocess, timeouts: RuntimeTimeouts = defaultTimeouts): (options: AgyLaunchOptions) => Promise<ResolvedRuntime> {
@@ -37,11 +38,9 @@ export function createRuntimeResolver(subprocess: Subprocess, timeouts: RuntimeT
     checked.set(key, probe)
     try {
       return await waitWithSignal(probe, options.signal)
-    } catch (error) {
-      // Allow retries if cancelled or transient preflight failure.
+    } finally {
+      // The CLI can upgrade in place while DSH is running. Share only in-flight probes.
       checked.delete(key)
-      ensureActive(options.signal)
-      throw error
     }
   }
 

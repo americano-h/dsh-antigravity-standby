@@ -4,6 +4,7 @@
     "description": "Persistent Antigravity CLI collaboration with live progress, follow-ups, and archive"
   },
   "ui": {
+    "Only one-time decisions are available here.": "Only one-time decisions are available here.",
     "Read only": "Read only",
     "Workspace write": "Workspace write",
     "Full access": "Full access",
@@ -15,7 +16,7 @@
     "Auto": "Auto",
     "Plan": "Plan",
     "Antigravity CLI execution mode": "Antigravity CLI execution mode",
-    "Read-only turns use Plan. Auto availability depends on the CLI session.": "Read-only turns use Plan. Auto availability depends on the CLI session.",
+    "Read-only turns use Plan. The CLI can act without asking, so use an isolated environment for strict read-only access. Workspace write limits Auto to Accept Edits.": "Read-only turns use Plan. The CLI can act without asking, so use an isolated environment for strict read-only access. Workspace write limits Auto to Accept Edits.",
     "Antigravity approval requested": "Antigravity approval requested",
     "Reconnecting to Antigravity approvals": "Reconnecting to Antigravity approvals",
     "Child conversations": "Conversations",
@@ -77,7 +78,7 @@
     "Disconnected; showing saved activity": "Disconnected; showing saved activity",
     "Connecting to live updates": "Connecting to live updates",
     "Updated": "Updated",
-    "Install official Antigravity CLI (agy >= 1.5.18) and sign in via agy acp --login. If installed, check agyExecutable, reload the plugin, and inspect to retry.": "Install official Antigravity CLI (agy >= 1.5.18) and sign in via agy acp --login. If installed, check agyExecutable, reload the plugin, and inspect to retry.",
+    "Install official Antigravity CLI (agy >= 1.5.30) and sign in via agy acp --login. If installed, check agyExecutable, reload the plugin, and inspect to retry.": "Install official Antigravity CLI (agy >= 1.5.30) and sign in via agy acp --login. If installed, check agyExecutable, reload the plugin, and inspect to retry.",
     "Run agy acp --login in your terminal to authenticate before resuming.": "Run agy acp --login in your terminal to authenticate before resuming.",
     "Queue is paused; explicitly resume to continue.": "Queue is paused; explicitly resume to continue.",
     "Waiting for available execution capacity.": "Waiting for available execution capacity.",

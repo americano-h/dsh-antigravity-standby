@@ -25,6 +25,7 @@ interface ActiveTurnState {
   text: string
   textStreamed: boolean
   items: Map<string, NormalizedItem>
+  readOnly: boolean
   answerOnly: boolean
   cancelRequested: boolean
   permissionDenied: boolean
@@ -59,11 +60,12 @@ function combineUsage(first: TurnUsage | null, second: TurnUsage | null): TurnUs
 }
 
 /** Production factory uses only public package exports and the host-owned subprocess range. */
-export function createConnectionFactory(ctx: { subprocess: Pick<Context['subprocess'], 'resolveExecutable' | 'spawn'> }): ConnectionFactory {
+export function createConnectionFactory(ctx: { subprocess: Pick<Context['subprocess'], 'resolveExecutable' | 'spawn'> }, unverified?: (version: string) => void): ConnectionFactory {
   const resolveRuntime = createRuntimeResolver(ctx.subprocess)
   return async (options, callbacks) => {
     validateOptions(options)
     const runtime = await resolveRuntime(options)
+    if (runtime.unverified) unverified?.(runtime.version)
     if (options.signal.aborted) fail('PROCESS_EXITED', 'Antigravity 启动已取消。', 'runtime.cancel', false)
     let handle: SubprocessHandle
     try {
@@ -103,6 +105,8 @@ export class ManagedAcpConnection implements AgyConnection {
   runtimeVersion?: string
   private exited = false
   private disposing = false
+  private sessionId?: string
+  private modelIds = new Set<string>()
   private defaultModelId: string | null = null
   private currentModelId: string | null = null
   private defaultThoughtLevel: string | null = null
@@ -110,6 +114,7 @@ export class ManagedAcpConnection implements AgyConnection {
   private currentModeId: string | null = null
   private availableModeIds: string[] | undefined
   private configOptions: AcpConfigOption[] = []
+  private configChanged?: () => void
   private activeTurn: ActiveTurnState | undefined
 
   get activeModel(): string | null {
@@ -160,6 +165,11 @@ export class ManagedAcpConnection implements AgyConnection {
     if (isObject(response.agentInfo) && typeof response.agentInfo.version === 'string' && response.agentInfo.version) {
       this.runtimeVersion = response.agentInfo.version
     }
+    const caps = response.agentCapabilities
+    if (response.protocolVersion !== 1 || !isObject(caps) || !isObject(caps.sessionCapabilities) ||
+        !isObject(caps.sessionCapabilities.resume)) {
+      fail('PROTOCOL_UNSUPPORTED', 'Antigravity CLI 版本不符，需要 ACP 1 和 session/resume。', 'session.initialize')
+    }
     this.ready = true
   }
 
@@ -176,8 +186,10 @@ export class ManagedAcpConnection implements AgyConnection {
         if (error.code === -32000 && /auth/i.test(error.message)) {
           fail('AUTH_REQUIRED', 'Antigravity CLI 未登录或凭证已过期，请在终端运行 agy acp --login。', 'session.auth')
         }
-        if (method === 'session/resume' && error.code === -32603) {
-          fail('THREAD_NOT_FOUND', 'The original Antigravity session is unavailable. Its mapping has been retained.', 'session.resume')
+        const missingSession = error.code === -32002 && /^Session not found(?:\s*:|$)/i.test(error.message)
+        const unreadable = method === 'session/resume' && error.code === -32603 && /^Failed to read session\b/i.test(error.message)
+        if ((missingSession && 'sessionId' in params) || unreadable) {
+          fail('THREAD_NOT_FOUND', 'The original Antigravity session is unavailable. Its mapping has been retained.', method)
         }
         throw new JsonRpcResponseError(error.code, error.message || 'Antigravity rejected the request', error.data)
       }
@@ -199,9 +211,20 @@ export class ManagedAcpConnection implements AgyConnection {
     if (!this.ready) throw new Error('PROTOCOL_UNSUPPORTED: initialize required')
   }
 
-  private captureSessionConfig(response: Record<string, unknown>): void {
+  private captureSessionConfig(sessionId: string, response: Record<string, unknown>): void {
+    this.sessionId = sessionId
+    this.currentModeId = this.currentThoughtLevel = this.defaultThoughtLevel = null
+    this.defaultModelId = this.currentModelId = null
+    this.availableModeIds = undefined
+    this.modelIds.clear()
+    this.configOptions = []
     if (isObject(response.models) && typeof response.models.currentModelId === 'string' && response.models.currentModelId) {
-      this.defaultModelId ??= response.models.currentModelId
+      if (Array.isArray(response.models.availableModels)) {
+        for (const model of response.models.availableModels) {
+          if (isObject(model) && typeof model.modelId === 'string') this.modelIds.add(model.modelId)
+        }
+      }
+      this.defaultModelId = typeof response.models.defaultModelId === 'string' ? response.models.defaultModelId : response.models.currentModelId
       this.currentModelId = response.models.currentModelId
     }
     if (isObject(response.modes)) {
@@ -241,22 +264,52 @@ export class ManagedAcpConnection implements AgyConnection {
         if (options?.length) this.availableModeIds = options.map(option => option.value)
       }
     }
-    if (parsed.length) this.configOptions = parsed
+    this.configOptions = parsed
+    const base = parsed.find(option => option.id === 'model')?.currentValue
+    const effort = parsed.find(option => option.id === 'thought_level')?.currentValue
+    this.currentThoughtLevel = effort ?? null
+    if (base && (!initial || !this.currentModelId)) {
+      // agy advertises split option values but a combined model ID in its catalog.
+      const combined = base + '-' + effort
+      this.currentModelId = effort && this.modelIds.has(combined) ? combined : base
+    }
+    if (initial) this.defaultModelId ??= this.currentModelId
+    this.configChanged?.()
   }
 
   private async applyModelAndEffort(sessionId: string, selectedModel: string | null | undefined, effort: ReasoningEffort | undefined): Promise<void> {
     const targetModel = selectedModel === null ? this.defaultModelId : selectedModel
+    const effectiveEffort = effort ?? (selectedModel === null ? this.defaultThoughtLevel : null)
+    const setEffort = !!effectiveEffort && !(selectedModel && EFFORT_SUFFIX.test(selectedModel))
     if (targetModel && targetModel !== this.currentModelId) {
-      await this.send('session/set_model', { sessionId, modelId: targetModel })
-      this.currentModelId = targetModel
+      const before = this.configOptions
+      const response = await this.send('session/set_model', { sessionId, modelId: targetModel })
+      if (this.configOptions === before) {
+        // A late config_option_update can change both the actual model and its choices.
+        this.currentModelId = targetModel
+        this.currentThoughtLevel = null
+        this.configOptions = []
+      }
+      if (isObject(response) && Array.isArray(response.configOptions)) this.updateConfigOptions(response.configOptions, false)
+      // 1.5.31 acknowledges set_model with {} before sending config_option_update.
+      // Do not apply a level from the previous model if no new catalog arrives.
+      if (setEffort && !this.configOptions.length) {
+        await new Promise<void>(resolve => {
+          const finish = () => {
+            clearTimeout(timer)
+            this.lifetime.signal.removeEventListener('abort', finish)
+            this.configChanged = undefined
+            resolve()
+          }
+          const timer = setTimeout(finish, Math.min(this.options.rpcAckTimeoutMs, 1000))
+          this.configChanged = finish
+          this.lifetime.signal.addEventListener('abort', finish, { once: true })
+        })
+      }
     }
-    const effectiveEffort = effort ?? (selectedModel === null ? (this.defaultThoughtLevel as ReasoningEffort | null) ?? undefined : undefined)
-    if (!effectiveEffort) return
-    // If a catalog model explicitly carries an effort suffix (e.g. gemini-3.8-flash-low),
-    // avoid overriding it unless the user selected "inherit CLI" or an unsuffixed model.
-    if (selectedModel && EFFORT_SUFFIX.test(selectedModel)) return
+    if (!setEffort || !effectiveEffort) return
     const thoughtOption = this.configOptions.find(opt => opt.id === 'thought_level')
-    if (thoughtOption?.options && !thoughtOption.options.some(opt => opt.value === effectiveEffort)) return
+    if (!thoughtOption?.options?.some(opt => opt.value === effectiveEffort)) return
     if (this.currentThoughtLevel === effectiveEffort) return
     const response = await this.send('session/set_config_option', { sessionId, configId: 'thought_level', value: effectiveEffort })
     if (isObject(response) && Array.isArray(response.configOptions)) {
@@ -270,7 +323,7 @@ export class ManagedAcpConnection implements AgyConnection {
     this.requireReady()
     const response = protocolObject(await this.send('session/new', { cwd, mcpServers: [] }))
     const sessionId = protocolString(response.sessionId)
-    this.captureSessionConfig(response)
+    this.captureSessionConfig(sessionId, response)
     await this.applyModelAndEffort(sessionId, model, effort)
     return { id: sessionId, cwd, model: this.currentModelId ?? model ?? null, defaultModel: this.defaultModelId }
   }
@@ -281,7 +334,7 @@ export class ManagedAcpConnection implements AgyConnection {
     if (response.sessionId !== undefined && response.sessionId !== conversationId) {
       throw new Error('PROTOCOL_UNSUPPORTED: session resume identity mismatch')
     }
-    this.captureSessionConfig(response)
+    this.captureSessionConfig(conversationId, response)
     await this.applyModelAndEffort(conversationId, model, effort)
     return { id: conversationId, cwd, model: this.currentModelId ?? null, defaultModel: this.defaultModelId }
   }
@@ -290,11 +343,11 @@ export class ManagedAcpConnection implements AgyConnection {
     this.requireReady()
     if (this.activeTurn) throw new Error('PROTOCOL_UNSUPPORTED: turn already in progress')
     const modeId = overrides?.readOnly || this.options.sandbox === 'read-only' ? 'plan' : overrides?.mode ?? 'accept-edits'
-    await this.setMode(conversationId, modeId)
     await this.applyModelAndEffort(conversationId, overrides?.model, overrides?.effort ?? this.options.reasoningEffort)
+    await this.setMode(conversationId, modeId)
 
     const turnId = randomUUID()
-    const turnState: ActiveTurnState = { id: turnId, conversationId, text: '', textStreamed: false, items: new Map(), answerOnly: false, cancelRequested: false, permissionDenied: false }
+    const turnState: ActiveTurnState = { id: turnId, conversationId, text: '', textStreamed: false, items: new Map(), readOnly: modeId === 'plan', answerOnly: false, cancelRequested: false, permissionDenied: false }
     this.activeTurn = turnState
     this.observe(this.runPrompt(turnState, text), 'session/prompt lifecycle failed')
 
@@ -302,10 +355,11 @@ export class ManagedAcpConnection implements AgyConnection {
   }
 
   private async setMode(sessionId: string, modeId: AgyMode): Promise<void> {
-    if (this.currentModeId === modeId) return
-    if (this.availableModeIds?.length && !this.availableModeIds.includes(modeId)) {
+    if (!this.availableModeIds?.includes(modeId)) {
       fail('PROTOCOL_UNSUPPORTED', `This agy session does not offer the ${modeId} mode. Choose an available Antigravity CLI mode in Standby settings.`, 'session.mode')
     }
+    // Reassert Plan after a model change even if a cached update reported it.
+    if (modeId !== 'plan' && this.currentModeId === modeId) return
     await this.send('session/set_mode', { sessionId, modeId })
     this.currentModeId = modeId
   }
@@ -358,7 +412,7 @@ export class ManagedAcpConnection implements AgyConnection {
       }
       status = turn.cancelRequested ? 'interrupted' : 'failed'
       if (status === 'failed') {
-        error = cause instanceof JsonRpcResponseError
+        error = isObject(cause) && typeof cause.code === 'string' ? { code: cause.code } : cause instanceof JsonRpcResponseError
           ? { message: cause.message, code: cause.code }
           : { message: cause instanceof Error ? cause.message : String(cause) }
       }
@@ -411,6 +465,7 @@ export class ManagedAcpConnection implements AgyConnection {
   private handleAcpNotification(method: string, params: unknown): void {
     if (method !== 'session/update' || !isObject(params) || !isObject(params.update)) return
     const sessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined
+    if (sessionId !== this.sessionId || !sessionId) return
     const update = params.update
     const kind = update.sessionUpdate
     if (kind === 'config_option_update' && Array.isArray(update.configOptions)) {
@@ -487,7 +542,11 @@ export class ManagedAcpConnection implements AgyConnection {
     }
     const request = protocolObject(params)
     const sessionId = protocolString(request.sessionId)
-    if (this.activeTurn?.answerOnly && this.activeTurn.conversationId === sessionId) {
+    const active = this.activeTurn
+    if (!active || active.conversationId !== sessionId) return { outcome: { outcome: 'cancelled' } }
+    const kind = isObject(request.toolCall) ? request.toolCall.kind : undefined
+    if (active.answerOnly || (active.readOnly && kind !== 'read' && kind !== 'search')) {
+      active.permissionDenied = true
       const options = Array.isArray(request.options) ? request.options : []
       const reject = options.find(option => isObject(option) && option.kind === 'reject_once' && typeof option.optionId === 'string' && option.optionId)
       return reject

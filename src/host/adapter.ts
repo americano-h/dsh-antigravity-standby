@@ -25,32 +25,35 @@ export function nativePermissions(agent: Agent): ChildPermission[] {
 }
 
 export function nativePermission(agent: Agent): ChildPermission {
-  const presets = presetsOf(agent)
   try {
+    const presets = presetsOf(agent)
     const current = presets?.current(agent.session)
+    const policy = agent.ctx.get('sandboxPolicy') as { overrideOf(session: Agent['session']): string | undefined } | undefined
+    const sandbox = policy?.overrideOf(agent.session) ?? (current ? presets?.resolve(current).sandbox : undefined)
+    if (sandbox === 'read-only') return 'read-only'
     if (current === 'auto' && presets?.names.includes('auto')) return 'auto'
-    const sandbox = (agent.ctx.get('sandboxPolicy') as { overrideOf(session: Agent['session']): string | undefined } | undefined)
-      ?.overrideOf(agent.session) ?? (current ? presets?.resolve(current).sandbox : undefined)
     if (sandbox === 'workspace-write' || sandbox === 'danger-full-access') return sandbox
-  } catch { /* Unknown or removed preset: use the least permissive scope. */ }
+  } catch { /* Unknown host policies resolve to read-only. */ }
   return 'read-only'
 }
-
 export function applyNativePermission(agent: Agent, permission: ChildPermission): void {
   const presets = presetsOf(agent)
   if (presets?.names.includes(permission)) {
     presets.set(agent.session, permission)
-    return
-  }
-  if (permission !== 'read-only') throw new Error('The host permission preset is unavailable.')
-  // Some host deployments omit a read-only preset but still expose the native sandbox switch.
-  const policy = agent.ctx.get('sandboxPolicy') as { overrideOf(session: Agent['session']): string | undefined } | undefined
-  if (policy?.overrideOf(agent.session) !== 'read-only') {
-    const session = agent.session as unknown as { append(type: 'sandbox/mode', data: { mode: 'read-only'; source: 'delegation' }): void }
-    session.append('sandbox/mode', { mode: 'read-only', source: 'delegation' })
-  }
-  const approval = agent.ctx.get('approval') as { setPolicy(agent: Agent, policy: 'ask'): void } | undefined
-  approval?.setPolicy(agent, 'ask')
+  } else if (permission === 'read-only') {
+    const policy = agent.ctx.get('sandboxPolicy') as { overrideOf(session: Agent['session']): string | undefined } | undefined
+    if (policy?.overrideOf(agent.session) !== 'read-only') {
+      const session = agent.session as unknown as { append(type: 'sandbox/mode', data: { mode: 'read-only'; source: 'delegation' }): void }
+      session.append('sandbox/mode', { mode: 'read-only', source: 'delegation' })
+    }
+    const approval = agent.ctx.get('approval') as { setPolicy(agent: Agent, policy: 'ask'): void } | undefined
+    approval?.setPolicy(agent, 'ask')
+  } else throw new Error('The host permission preset is unavailable.')
+}
+export function narrowPermission(current: ChildPermission, requested: ChildPermission): ChildPermission {
+  if (requested === current || requested === 'read-only') return requested
+  if (requested === 'workspace-write' && (current === 'auto' || current === 'danger-full-access')) return requested
+  return 'read-only'
 }
 
 /** Profile facts are launcher-owned; this narrow view never imports boot implementation values. */

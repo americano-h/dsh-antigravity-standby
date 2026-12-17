@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const testStep = ['test', ['--import', 'tsx', '--test', 'tests/unit/*.test.ts', 'tests/integration/*.test.ts']]
+const testStep = ['test', ['--import', 'tsx', '--test', '--test-timeout=20000', 'tests/unit/*.test.ts', 'tests/integration/*.test.ts']]
 const hasTests = existsSync(resolve(root, 'tests'))
 for (const [label, args] of [
   ['generate', ['scripts/generate.mjs']],

@@ -10,7 +10,7 @@ import { agyModes, type StandbySettings, type StandbySettingsInput } from '../ty
 import { decorateGraphDetails } from './graph-details.ts'
 import { decorateGraph } from './graph-cards.ts'
 import { registerModelPicker, ModelOptions, modelsChanged } from './model-picker.tsx'
-import { registerConversations } from './mentions.tsx'
+import { isChildComposer, registerConversations } from './mentions.tsx'
 import { registerApprovals } from './approvals.tsx'
 import { registerStandbyLocale, type Translate } from './locale.ts'
 import { failureText, valueOf } from './standby-panel.tsx'
@@ -48,8 +48,8 @@ function mount(ctx: Context): void {
 
   ctx.effect(() => ctx.inputTriggers.registerSource({
     trigger: '@', name: 'Antigravity Standby', order: -99, showGroupTitle: false,
-    async candidates(_session, req) {
-      if (req.quoted || !'antigravity standby'.includes(req.query.toLowerCase()) || !valueOf(await api.settings()).enabled) return []
+    async candidates({ sessionId }, req) {
+      if (req.quoted || isChildComposer(ctx, sessionId) || !'antigravity standby'.includes(req.query.toLowerCase()) || !valueOf(await api.settings()).enabled) return []
       return [{ name: 'Antigravity standby', label: 'Antigravity standby', section: 'Standby', icon: Logo }]
     },
     onPick() {
@@ -159,7 +159,7 @@ function Settings({ ctx, t }: { ctx: Context; t: Translate }) {
       <SettingRow title={t('Antigravity CLI path')} description={t('Leave blank to discover agy on PATH.')}>
         <Input aria-label={t('Antigravity CLI path')} disabled={disabled('agyExecutable')} value={draft.agyExecutable ?? ''} placeholder="agy" onChange={event => update('agyExecutable', event.target.value)} />
       </SettingRow>
-      <SettingRow title={t('Antigravity CLI execution mode')} description={t('Read-only turns use Plan. Auto availability depends on the CLI session.')}>
+      <SettingRow title={t('Antigravity CLI execution mode')} description={t('Read-only turns use Plan. The CLI can act without asking, so use an isolated environment for strict read-only access. Workspace write limits Auto to Accept Edits.')}>
         <select aria-label={t('Antigravity CLI execution mode')} disabled={disabled('agyMode')}
           value={draft.agyMode} onChange={event => update('agyMode', event.target.value as StandbySettingsInput['agyMode'])}>
           {agyModes.map(mode => <option value={mode} key={mode}>{t(modeLabels[mode])}</option>)}

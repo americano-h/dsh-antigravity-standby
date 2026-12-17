@@ -5,7 +5,7 @@ import { registerTools } from './index.ts'
 
 /** Scoped tool consumer: the root plugin owns the persistent service and Remote facade. */
 export const name = 'antigravity-standby-tools'
-export const inject = ['tools', 'antigravityStandbyService', 'antigravityStandbyHost']
+export const inject = ['tools', 'agents', 'subagents', 'antigravityStandbyService', 'antigravityStandbyHost']
 export const Config = z.object({
   toolPrefix: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).default('outsiders_standby_antigravity_'),
 }).strict()

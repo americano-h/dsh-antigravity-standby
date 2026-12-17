@@ -14,7 +14,7 @@ export const Config = z.object({
   childModels: z.record(z.string(), modelId.nullable()).optional(),
   childPermissions: z.record(z.string(), z.enum(childPermissions)).optional(),
   agyMode: z.enum(agyModes).default('accept-edits'),
-  runtimeVersion: z.string().min(1).default('1.5.18'),
+  runtimeVersion: z.string().min(1).default('1.5.30'),
   toolPrefix: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).default('outsiders_standby_antigravity_'),
   enabled: z.boolean().default(true),
   wakeBudget: z.number().int().min(0).max(100).default(5),

@@ -3,6 +3,7 @@ import type { AgyMode, JsonValue, ReasoningEffort, TurnUsage } from '../types.ts
 export type TurnStatus = 'inProgress' | 'completed' | 'interrupted' | 'failed'
 
 export const acpTurnFailureMessages = {
+  THREAD_NOT_FOUND: 'The original Antigravity session is unavailable. Its mapping has been retained.',
   AGY_UPSTREAM_NOT_FOUND: 'Antigravity could not finish this turn because its upstream service returned HTTP 404 (NOT_FOUND). You can continue in this conversation.',
   AGY_MAX_TOKENS: 'Antigravity reached the token limit before completing this turn.',
   AGY_MAX_TURN_REQUESTS: 'Antigravity reached the model request limit before completing this turn.',
@@ -158,7 +159,14 @@ export function normalizePermissionResponse(params: unknown, value: unknown): Ac
 export function acpPermissionScope(params: Record<string, unknown>): JsonValue {
   const toolCall = typeof params.toolCall === 'object' && params.toolCall !== null && !Array.isArray(params.toolCall)
     ? params.toolCall as Record<string, unknown> : {}
+  const review = (value: unknown) => {
+    const metadata = (value as { _meta?: { antigravity?: { autoReview?: unknown } } } | null)?._meta
+    return metadata?.antigravity?.autoReview
+  }
+  const autoReview = review(params) ?? review(toolCall)
   return {
+    ...(autoReview != null ? { autoReview: autoReview as JsonValue } : {}),
+    ...(Array.isArray(toolCall.content) ? { content: toolCall.content as JsonValue } : {}),
     ...(typeof toolCall.toolCallId === 'string' ? { toolCallId: toolCall.toolCallId } : {}),
     ...(typeof toolCall.name === 'string' ? { name: toolCall.name } : {}),
     ...(typeof toolCall.kind === 'string' ? { kind: toolCall.kind } : {}),

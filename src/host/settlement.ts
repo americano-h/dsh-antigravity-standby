@@ -5,12 +5,11 @@ import type { MessageRecord, TurnOutcome } from '../types.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SubagentResult } from '@deepseek-ai/dsh-subagent'
 import { finalAssistantOutput } from '@deepseek-ai/dsh-subagent/src/assistant-output.ts'
-import { epochStopReason } from '@deepseek-ai/dsh-subagent/src/lifecycle.ts'
 
 export const ANTIGRAVITY_PROVIDER = 'antigravity-standby'
 
 type Session = Agent['session']
-type Events = ReturnType<Session['snapshotEvents']>
+type Events = Awaited<ReturnType<Session['readEvents']>>
 type MessageSource = Extract<Events[number], { type: 'user/message' }>['data']['source']
 
 function origin(source: MessageSource, parent: string) {
@@ -32,7 +31,6 @@ interface Activation {
   delivery: string
   ancestors: string[]
   handle: { agent: Agent }
-  outputStart: Session['seq']
 }
 interface Manager {
   notifySettlement(activation: Activation, result: SubagentResult): void
@@ -50,52 +48,71 @@ function failedReport(outcome: TurnOutcome): SubagentResult {
   }
 }
 
-export function installSettlementRouting(runtime: unknown, diagnostic: () => void, readOutcome: (child: string, parent: string, seq: number) => TurnOutcome | undefined): () => void {
+export function installSettlementRouting(
+  runtime: unknown,
+  diagnostic: () => void,
+  claim: (child: Agent, parent: string, seq: number) => Promise<TurnOutcome | null | undefined>,
+): () => void {
   const manager = (runtime as { manager?: Manager }).manager
   if (typeof manager?.notifySettlement !== 'function') throw new Error('Unsupported DSH standby settlement interface.')
   const original = manager.notifySettlement
   const previous = Object.getOwnPropertyDescriptor(manager, 'notifySettlement')
+  const handled = new WeakSet<Activation>()
+  // Another provider may still wrap this function after our plugin is disposed.
+  let active = true
   function route(this: Manager, activation: Activation, terminal: SubagentResult) {
-    if (activation.provider !== ANTIGRAVITY_PROVIDER || activation.kind !== 'local') {
+    if (!active || activation.provider !== ANTIGRAVITY_PROVIDER || activation.kind !== 'local') {
       return original.call(this, activation, terminal)
     }
-    if (!activation.accepted || activation.delivery !== 'parent') return
+    if (!activation.accepted || activation.delivery !== 'parent' || handled.has(activation)) return
+    handled.add(activation)
     const parent = activation.ancestors.at(-1)
-    try {
-      const session = activation.handle.agent.session
-      if (!parent || parent !== session.header.parentSession || !Number.isSafeInteger(activation.outputStart)) return
-      const events = session.snapshotEvents(activation.outputStart)
+    const agent = activation.handle.agent
+    async function report(manager: Manager) {
+      // Each local activation creates or resumes its Session. Exclude both the
+      // inherited fork and every turn persisted before this resume.
+      const session = agent.session
+      const from = session.firstLiveSeq
+      const end = session.seq
+      if (!parent || parent !== session.header.parentSession ||
+          !Number.isSafeInteger(from) || from < 0 || !Number.isSafeInteger(end) || from > end) {
+        diagnostic()
+        return
+      }
+      const events = await session.readEvents(from, end)
       const starts = events.flatMap((event, index) => event.type === 'turn/start' ? [index] : [])
       for (const [position, start] of starts.entries()) {
         const turn = events.slice(start, starts[position + 1])
         if (turnOrigin(turn, parent) !== 'parent_agent') continue
-        const seq = turn[0]?.seq
-        const outcome = typeof seq === 'number' ? readOutcome(activation.handle.agent.id, parent, seq) : undefined
-        if (outcome && outcome.status !== 'completed') {
-          original.call(this, activation, failedReport(outcome))
+        const seq = turn[0]!.seq
+        if (!Number.isSafeInteger(seq) || seq < from || seq >= end) { diagnostic(); continue }
+        const outcome = await claim(agent, parent, seq)
+        if (outcome === null) continue
+        if (outcome === undefined) {
+          original.call(manager, activation, { stopReason: terminal.stopReason === 'aborted' ? 'aborted' : 'error', output: [], diagnostic: 'AGY_OUTCOME_UNAVAILABLE' })
           continue
         }
-        // Never reuse the epoch-wide output for a mixed epoch: DSH's fallback
-        // can otherwise select a preceding private reply when this turn failed.
-        const last = position === starts.length - 1
-        const result = starts.length === 1 ? terminal : {
-          output: finalAssistantOutput(turn) ?? [],
-          stopReason: last ? terminal.stopReason : epochStopReason(turn),
-        }
-        original.call(this, activation, result)
-      }
-      // Interruptions and denied prompts may settle before any user/message.
-      // Preserve the native failure notice only for unambiguously parent input.
-      if (!starts.length || starts.length === 1 && !events.some(e => e.type === 'user/message')) {
-        const admitted = events.flatMap(e => e.type === 'agent/inbox/spliced' ? e.data.inserted : [])
-        if (admitted.length && admitted.every(m => origin(m.source, parent) === 'parent_agent')) {
-          original.call(this, activation, { stopReason: terminal.stopReason, output: [] })
+        const excerpt = (outcome.text || '').slice(0, 12000)
+        if (outcome.status === 'completed') {
+          const summary = starts.length === 1 && terminal.stopReason === 'completed' ? terminal.output : finalAssistantOutput(turn)
+          original.call(manager, activation, { stopReason: 'completed', output: summary?.length ? summary : [{ type: 'text', text: excerpt }] })
+        } else {
+          original.call(manager, activation, failedReport(outcome))
         }
       }
-    } catch { diagnostic() } // Unclassified or unreadable history must stay local.
+      // The host can reject or stop admission before the child has a turn.
+      if (!starts.length || starts.length === 1 && !events.some(event => event.type === 'user/message')) {
+        const admitted = events.flatMap(event => event.type === 'agent/inbox/spliced' ? event.data.inserted : [])
+        if (admitted.length && admitted.every(message => origin(message.source, parent) === 'parent_agent')) {
+          original.call(manager, activation, { stopReason: terminal.stopReason === 'aborted' ? 'aborted' : 'error', output: [] })
+        }
+      }
+    }
+    void report(this).catch(diagnostic)
   }
   manager.notifySettlement = route
   return () => {
+    active = false
     if (manager.notifySettlement !== route) return
     if (previous) Object.defineProperty(manager, 'notifySettlement', previous)
     else Reflect.deleteProperty(manager, 'notifySettlement')

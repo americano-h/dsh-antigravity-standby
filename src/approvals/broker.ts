@@ -1,6 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { realpath } from 'node:fs/promises'
-import { isAbsolute, relative, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { StandbyRepository } from '../persistence/repository.ts'
@@ -32,17 +30,6 @@ function parseAcpOptions(raw: unknown): ApprovalOption[] {
 
 const cancelled = { outcome: { outcome: 'cancelled' } }
 const select = (optionId: string) => ({ outcome: { outcome: 'selected', optionId } })
-
-async function withinWorkspace(tool: Record<string, unknown>, cwd: string): Promise<boolean> {
-  if (!Array.isArray(tool.locations) || !tool.locations.length) return false
-  return (await Promise.all(tool.locations.map(async location => {
-    if (!isObject(location) || typeof location.path !== 'string' || !isAbsolute(location.path)) return false
-    try {
-      const path = relative(cwd, await realpath(location.path))
-      return path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path)
-    } catch { return false }
-  }))).every(Boolean)
-}
 
 /** Owns each handler's unique pending Promise. UI authorization belongs to the parent Remote guard. */
 export class ApprovalBroker {
@@ -89,7 +76,6 @@ export class ApprovalBroker {
     protocolString(requestToken)
     const options = parseAcpOptions(raw.options)
     if (!options.length) return cancelled
-    const once = options.find(opt => opt.kind === 'allow_once')
     const rejectOption = options.find(opt => opt.kind === 'reject_once')
     const denied = rejectOption ? select(rejectOption.optionId) : cancelled
 
@@ -102,19 +88,18 @@ export class ApprovalBroker {
     const tool = isObject(raw.toolCall) ? raw.toolCall : {}
     const isRead = tool.kind === 'read' || tool.kind === 'search'
     const messages = doc.messages.filter(message => message.agyTurnId === turnId)
-    const permission = () => this.childPermission?.(record.parentSessionId, agentId) ?? 'read-only'
-    const lockedReadOnly = record.nativeChild && (!messages.length || messages.some(message => message.readOnly !== false))
+    // An ACP request can originate from an explicit Ask rule, hook or escalation.
+    // An in-scope path alone is never evidence of approval.
+    const lockedReadOnly = record.nativeChild && (!messages.length ||
+      messages.some(message => message.readOnly !== false || message.delegatedPermission === 'read-only') ||
+      this.childPermission?.(record.parentSessionId, agentId) === 'read-only')
     if (lockedReadOnly && !isRead) return denied
-    if (record.nativeChild && once) {
-      if (!lockedReadOnly && permission() === 'danger-full-access') return select(once.optionId)
-      const matchingScope = isRead || (!lockedReadOnly && tool.kind === 'edit' && permission() !== 'read-only')
-      if (matchingScope && await withinWorkspace(tool, record.cwdRealpath)) {
-        if (!this.valid(this.repo.get(agentId), generation, conversationId, turnId)) throw expired()
-        if (isRead || permission() !== 'read-only') return select(once.optionId)
-      }
-    }
+    if (!rejectOption || options.every(option => option.kind !== 'allow_once')) return denied
     const scope = acpPermissionScope(raw)
-    const availableDecisions = options.map(opt => asJson(opt.optionId))
+    const review = isObject(scope) ? scope.autoReview : undefined
+    if (review === 'deny' || (isObject(review) && review.decision === 'deny')) return denied
+    const availableDecisions = options.filter(option => option.kind === 'allow_once' || option.kind === 'reject_once')
+      .map(option => asJson(option.optionId))
     let resolve!: Pending['resolve']
     let reject!: Pending['reject']
     const response = new Promise<unknown>((yes, no) => { resolve = yes; reject = no })
@@ -167,6 +152,14 @@ export class ApprovalBroker {
         throw expired()
       }
       if (typeof selected !== 'string' || !approval.availableDecisions.some(value => isDeepStrictEqual(value, selected))) throw invalid()
+      const scope = isObject(approval.scope) ? approval.scope : {}
+      const choice = approval.options?.find(option => option.optionId === selected)
+      if (choice?.kind !== 'allow_once' && choice?.kind !== 'reject_once') throw invalid()
+      if (choice.kind === 'allow_once' && scope.kind !== 'read' && scope.kind !== 'search' &&
+          this.childPermission?.(doc.record.parentSessionId, agentId) === 'read-only') {
+        await this.expireInside(agentId, 'permission-narrowed', true)
+        throw expired()
+      }
       doc = await this.repo.commit(agentId, {
         facts: [{ type: 'intent.prepared', intent: { operationId, kind: 'approval.reply', generation, messageId: null, turnId: approval.turnId, approvalId, state: 'prepared', createdAt: new Date().toISOString() } }, { type: 'approval.changed', approvalId, state: 'reply_prepared', decision: selected }],
         events: [{ generation, turnId: approval.turnId, itemId: null, kind: 'approval.resolved', data: { approvalId, state: 'reply_prepared', decision: selected, transportAcknowledged: false } }],

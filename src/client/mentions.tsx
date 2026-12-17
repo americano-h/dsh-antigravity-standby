@@ -15,16 +15,8 @@ const ANTIGRAVITY_PREFIX = 'a97164a7-a971-8'
 type SessionId = Parameters<Context['remote']['antigravityStandby']['children']>[0]
 type Controller = ReturnType<Context['inputTriggers']['sessionOf']>
 
-async function isCodexActive(ctx: Context): Promise<boolean> {
-  const remote = ctx.remote as unknown as Record<string, { settings?: () => Promise<unknown> } | undefined>
-  const codex = remote.codexStandby
-  if (typeof codex?.settings !== 'function') return false
-  try {
-    const res = valueOf(await codex.settings() as Parameters<typeof valueOf>[0]) as { enabled?: boolean }
-    return res?.enabled === true
-  } catch {
-    return false
-  }
+export function isChildComposer(ctx: Context, id: SessionId) {
+  return !!ctx.sessions.binding(id)?.session.getSnapshot().subagent
 }
 
 export function registerConversations(ctx: Context, t: Translate) {
@@ -62,29 +54,16 @@ export function registerConversations(ctx: Context, t: Translate) {
   }))
 
   ctx.effect(() => ctx.inputTriggers.registerSource({
-    trigger: '@', name: currentSource, order: 1, showGroupTitle: false,
+    trigger: '@', name: currentSource, order: 0, showGroupTitle: false,
     async candidates({ sessionId }, req) {
-      if (req.quoted || !valueOf(await api.settings()).enabled) return []
+      if (req.quoted || isChildComposer(ctx, sessionId) || !valueOf(await api.settings()).enabled) return []
       const rows = valueOf(await api.children(sessionId))
       if (req.signal.aborted) return []
       allCatalog.set(sessionId, new Set(rows.map(row => row.id)))
       antigravityCatalog.set(sessionId, new Set(rows.filter(row => row.antigravity || row.id.startsWith(ANTIGRAVITY_PREFIX)).map(row => row.id)))
 
       const query = req.query.toLowerCase()
-      const codexRunning = await isCodexActive(ctx)
-      if (req.signal.aborted) return []
       const section = t('Child conversations')
-
-      if (codexRunning) {
-        // Codex Standby already lists direct children + "Other conversations".
-        // Emit Antigravity children only when the query matches "antigravity" but not the title,
-        // so typing "@anti" still finds them while avoiding duplicate entries at "@".
-        if (!query || !'antigravity'.includes(query)) return []
-        return rows
-          .filter(row => (row.antigravity || row.id.startsWith(ANTIGRAVITY_PREFIX)) && !row.title.toLowerCase().includes(query))
-          .map(row => ({ name: 'Antigravity', label: row.title, value: row.id, section, icon: 'session' as const }))
-      }
-
       const children: Row[] = rows.filter(row => {
         const suffix = row.antigravity ? ' Antigravity' : row.codex ? ' Codex' : ''
         return (row.title + suffix).toLowerCase().includes(query)

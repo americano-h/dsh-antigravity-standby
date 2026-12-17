@@ -7,7 +7,7 @@ import { WorkspaceTypertGenerator } from '@deepseek-ai/dsh-typert-generator'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(join(root, 'package.json'))
-const baseline = { version: '0.2.3-alpha.2', tag: 'dsh-v0.2.3-alpha.2', commit: '4b399c39a6d1479cd84ca591b4d7c88e24d38a96' }
+const baseline = { version: '0.3.0-rc.2', tag: 'dsh-v0.3.0-rc.2', commit: '3c8592f5417a5cb74e52832ac656260f3a3b58ee' }
 
 const observedWrite = async (path, value) => {
   const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2) + '\n'
@@ -39,7 +39,7 @@ try {
   await observedWrite(join(workspace, 'package.json'), { name: 'antigravity-standby-generation-workspace', private: true, type: 'module' })
   const paths = {}
   const references = []
-  for (const shortName of ['protocol', 'session', 'agent', 'tools', 'user-approval', 'subagent', 'workspace']) {
+  for (const shortName of ['protocol', 'session', 'session-data', 'scope', 'brand', 'agent', 'tools', 'user-approval', 'subagent', 'workspace']) {
     const name = `@deepseek-ai/dsh-${shortName === 'protocol' ? 'typert-protocol' : shortName}`
     const installedManifest = packageManifest(name)
     const published = JSON.parse(await readFile(installedManifest, 'utf8'))

@@ -4,6 +4,7 @@
     "description": "Collaboration persistante avec Antigravity CLI, suivi en direct, questions et archivage"
   },
   "ui": {
+    "Only one-time decisions are available here.": "Seules les décisions ponctuelles sont possibles ici.",
     "Read only": "Lecture seule",
     "Workspace write": "Modification de l’espace de travail",
     "Full access": "Accès complet",
@@ -15,7 +16,7 @@
     "Auto": "Automatique",
     "Plan": "Planifier",
     "Antigravity CLI execution mode": "Mode d’exécution de la CLI Antigravity",
-    "Read-only turns use Plan. Auto availability depends on the CLI session.": "Les tours en lecture seule utilisent le mode Planifier. Le mode Automatique dépend de la session CLI.",
+    "Read-only turns use Plan. The CLI can act without asking, so use an isolated environment for strict read-only access. Workspace write limits Auto to Accept Edits.": "Les tours en lecture seule utilisent Plan. La CLI peut agir sans confirmation. Pour une lecture seule stricte, utilisez un environnement isolé. Avec le droit d’écriture dans l’espace de travail, Auto se limite à Accept Edits.",
     "Antigravity approval requested": "Antigravity demande une autorisation",
     "Reconnecting to Antigravity approvals": "Reconnexion aux demandes Antigravity",
     "Child conversations": "Conversations",
@@ -77,7 +78,7 @@
     "Disconnected; showing saved activity": "Déconnecté. Affichage de l’activité enregistrée",
     "Connecting to live updates": "Connexion aux mises à jour en direct",
     "Updated": "Mis à jour",
-    "Install official Antigravity CLI (agy >= 1.5.18) and sign in via agy acp --login. If installed, check agyExecutable, reload the plugin, and inspect to retry.": "Installez la CLI Antigravity (agy >= 1.5.18) et connectez-vous via agy acp --login. Vérifiez agyExecutable avant de réessayer.",
+    "Install official Antigravity CLI (agy >= 1.5.30) and sign in via agy acp --login. If installed, check agyExecutable, reload the plugin, and inspect to retry.": "Installez la CLI Antigravity (agy >= 1.5.30) et connectez-vous via agy acp --login. Vérifiez agyExecutable avant de réessayer.",
     "Run agy acp --login in your terminal to authenticate before resuming.": "Exécutez agy acp --login dans le terminal pour vous authentifier avant de reprendre.",
     "Queue is paused; explicitly resume to continue.": "La file est suspendue. Reprenez-la pour continuer.",
     "Waiting for available execution capacity.": "En attente de capacité d’exécution.",

@@ -1,6 +1,8 @@
 # DSH Antigravity Standby
 
-[简体中文](README.md) · Current source `0.1.3` · [Changelog](CHANGELOG.md) · Part of the DSH Standby family
+[简体中文](README.md) · Current source `0.2.0` · [Changelog](CHANGELOG.md) · Part of the DSH Standby family
+
+**Compatibility**　Use DSH `0.3.0-rc.2` and the official local `agy >= 1.5.30`. Codex Standby `0.2.0` can share the same Web profile. For DSH `0.2.3-alpha.2`, keep [Antigravity Standby 0.1.3](https://github.com/americano-h/dsh-antigravity-standby/tree/v0.1.3). The screenshots show `0.1.0` and some controls have changed.
 
 DSH Antigravity Standby connects DeepSeek Harness delegation to the local official Antigravity CLI (`agy`). You keep planning in the main conversation; Antigravity executes the task, and the result returns to a native resumable child conversation. When you reopen that child, it continues the same `conversationId`.
 
@@ -26,7 +28,7 @@ DSH Antigravity Standby connects DeepSeek Harness delegation to the local offici
 ### Where this plugin fits
 
 - Good for work where the discussion lives in DSH and execution belongs to Antigravity, especially when review, follow-up, and resumption span several rounds.
-- Good for rounds that need an explicit read-only boundary, process-level sandboxing, and a reclaimable CLI process tree.
+- Good for rounds that need code review and follow-up questions.
 - Not for one-off shell commands, or machines without a usable `agy` login.
 
 ## Shared family behaviour
@@ -73,7 +75,7 @@ Delegation cards, the side child conversation, input, message queue, stop, and r
 
 Child sessions inherit the main conversation’s DSH permission preset. Use the bottom-left selector in a child composer to choose Read only, Workspace write, Full access, or Auto review, or switch back to inheritance. The choice persists for that native child. Auto review requires the corresponding DSH preset to be available.
 
-When agy sends a request that the current permission cannot grant automatically, a card appears above the composer in both conversations. It preserves the CLI’s choice labels and order. The first answer resolves the same card in both places. An explicitly read-only turn uses Plan and rejects permission requests to write files or run commands.
+Delegation can narrow permission for one turn. Both conversations share each approval the CLI forwards. The card shows the operation, review details and the original choices. Only one-time decisions are enabled. The first valid answer wins. Read-only turns require Plan mode and reject requests other than reads and searches.
 
 When a refused permission ends the agy turn with no answer, Standby asks once in the same session for a Plan-mode summary. If that still produces no text, the turn reports `AGY_PERMISSION_DENIED`. Other empty turns continue to report `EMPTY_FINAL_OUTPUT`.
 
@@ -103,6 +105,8 @@ The first round creates a session and persists its `conversationId`; later round
 
 ### 3. Read-only turns
 
+**Permission limits**　The CLI can act without asking Standby. In a test, Default on `1.5.31` wrote to a sibling temporary directory without an approval. Plan and request checks provide limited protection. Use a separately restricted environment for filesystem isolation. Workspace write limits Auto to Accept Edits. After a model change Standby sends only advertised reasoning levels.
+
 - Explicitly read-only tasks use ACP Plan mode and a second check in Standby’s approval handling.
 - Requests that need a user decision appear in both the main and child conversations.
 
@@ -114,7 +118,7 @@ The first round creates a session and persists its `conversationId`; later round
 
 ### 5. Process-tree cleanup
 
-Releasing the connection closes `stdin` first so `agy` and its embedded Language Server exit gracefully, then reclaims the full process tree. Observed residual processes: 0. Stop, archive, reload, and DSH exit all use the same cleanup path.
+Cleanup closes `stdin` before waiting for the process tree to exit.
 
 ### 6. Side by side with other family backends
 
@@ -122,7 +126,7 @@ One profile may host both Codex and Antigravity. They use separate configuration
 
 ### 7. When to use it
 
-- For multi-round work that needs explicit sandbox boundaries, read-only review, and a reclaimable process tree.
+- For multi-round work that needs code review and managed process cleanup.
 - For users already using `agy` who want its models and reasoning levels inside DSH's delegation flow.
 - Not as a stateless command runner.
 - Not for background work that must continue after DSH exits.
@@ -132,8 +136,8 @@ One profile may host both Codex and Antigravity. They use separate configuration
 ### Requirements
 
 - macOS.
-- DSH `0.2.3-alpha.2`.
-- The local official `agy` CLI, version `1.5.18` or newer, signed in:
+- DSH `0.3.0-rc.2`.
+- The local official `agy` CLI, version `1.5.30` or newer, signed in:
 
 ```sh
 agy --version
@@ -142,41 +146,32 @@ agy acp --login
 
 - For source builds, the Node.js version declared in [package.json](package.json).
 
-### Option 1: install from npm
+### Install from npm
 
-The command below installs `0.1.3`. Enter `dsh-antigravity-standby` under **Plugins → Add plugin** in DSH, or run the following command.
-
-```sh
-dsh plugin --profile web add dsh-antigravity-standby@0.1.3 --registry=https://registry.npmjs.org
-```
-
-### Option 2: install a prebuilt bundle
-
-Download the [v0.1.3 prebuilt bundle](https://raw.githubusercontent.com/americano-h/dsh-antigravity-standby/v0.1.3/deploy/dsh-antigravity-standby-0.1.3.tgz), or use `deploy/dsh-antigravity-standby-0.1.3.tgz` from the repository. Keep it at a stable path and install it with an absolute path:
+Check that `dsh --version` returns `0.3.0-rc.2`. Install [version 0.2.0 from npm](https://www.npmjs.com/package/dsh-antigravity-standby/v/0.2.0) into the Web profile, then start DSH Web.
 
 ```sh
-dsh plugin --profile web add /absolute/path/to/dsh-antigravity-standby-0.1.3.tgz
+dsh plugin --profile web add dsh-antigravity-standby@0.2.0 --registry=https://registry.npmjs.org
+dsh web
 ```
 
-From a clone:
+### Install a prebuilt bundle
+
+Download the [v0.2.0 archive](https://raw.githubusercontent.com/americano-h/dsh-antigravity-standby/v0.2.0/deploy/dsh-antigravity-standby-0.2.0.tgz) to a permanent directory. Run the command from that directory or from `deploy/` in a checkout of the tag.
 
 ```sh
-git clone https://github.com/americano-h/dsh-antigravity-standby.git
-cd dsh-antigravity-standby
-dsh plugin --profile web add "$PWD/deploy/dsh-antigravity-standby-0.1.3.tgz"
+dsh plugin --profile web add "$PWD/dsh-antigravity-standby-0.2.0.tgz"
 ```
 
-### Option 3: build and install from source
+### Build from source
 
-Build and install the current source version, `0.1.3`, with the following commands.
+Run the following commands from the repository root. The installer creates the archive in `release/` and checks the installed host and client files in the Web profile.
 
 ```sh
 pnpm install --frozen-lockfile
 npm run check
 npm run install:web
 ```
-
-`npm run check` generates the bindings, checks types, and builds the host and Web client bundles. It also runs the automated suite when local test files are present. `install:web` installs only into the isolated `web` profile.
 
 ### Verify the install
 
@@ -193,27 +188,27 @@ Install a newer bundle into the same profile. To uninstall:
 dsh plugin --profile web remove dsh-antigravity-standby
 ```
 
-Replace `web` with your actual profile name.
+Keep your existing profile and local CLI conversation data when upgrading.
 
 ## DSH compatibility
 
 | Item | Requirement |
 | --- | --- |
-| DSH | `0.2.3-alpha.2` (the only verified baseline) |
-| Node.js | `^24.22.3 || >=25.0.0` (source build and checks) |
-| Antigravity CLI | Local official `agy >= 1.5.18`, signed in; an absolute path can be set in settings |
+| DSH | `0.3.0-rc.2` |
+| Node.js | `^24.22.3 || >=26.13.1` (source build and checks) |
+| Antigravity CLI | Local official `agy >= 1.5.30`, signed in; an absolute path can be set in settings |
 | Platform | macOS; verified in DSH Web |
-| Plugin version | `0.1.3` |
+| Plugin version | `0.2.0` |
 
-This bundle declares only DSH `0.2.3-alpha.2`; unlisted versions are not guaranteed. After upgrading DSH, rerun delegation, follow-up, and `@` lookup from "Verify the install" before using the plugin for real work.
+This bundle declares only DSH `0.3.0-rc.2`; unlisted versions are not guaranteed. After upgrading DSH, rerun delegation, follow-up, and `@` lookup from "Verify the install" before using the plugin for real work.
 
 ## Known limitations
 
 - The local `agy` must stay available and signed in. Authentication, quota, and model availability are controlled by Antigravity.
-- Interactive verification covers DSH Web on macOS. Desktop and other platforms are out of scope.
+- Automated checks cover selected DSH Web flows on macOS. Human acceptance is pending.
 - CLI rounds do not continue after DSH exits. There is no hosted service, multi-machine sync, or takeover of Antigravity sessions outside DSH.
 - `agy` owns its conversation history. Clearing local CLI data prevents old children from resuming.
-- Use the isolated Web profile for verification and installation. Keep development builds out of the Desktop profile.
+- Validation covers the isolated Web profile. Desktop compatibility remains unverified.
 
 ## Links
 

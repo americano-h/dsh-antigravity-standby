@@ -6,6 +6,8 @@ import type { EventProjector } from '../events/projector.ts'
 import type { ApprovalBroker } from '../approvals/broker.ts'
 import type { StandbyScheduler } from './scheduler.ts'
 import type { AgentId, ChildPermission, CommitInput, ConversationId, MessageId, StandbyFact, TurnId, TurnOutcome } from '../types.ts'
+import { MIN_VERIFIED_AGY_VERSION } from '../protocol/runtime.ts'
+import { narrowPermission } from '../host/adapter.ts'
 import { fail, isObject } from '../host/seams.ts'
 
 export interface ControllerDependencies {
@@ -84,15 +86,14 @@ export class AgentController {
     if (this.record.parentFrozen || this.record.lifecycle !== 'active') fail('AGENT_ARCHIVED', 'Standby is frozen or archived.', 'controller.lifecycle')
   }
 
-  private async connect(selectedModel: string | null = this.dependencies.config.model ?? null): Promise<AgyConnection> {
-    try { return await this.connectOwned(selectedModel) }
+  private async connect(): Promise<AgyConnection> {
+    try { return await this.connectOwned() }
     catch (error) { if (!this.cleanupFailure) await this.closeProcess(); throw error }
   }
 
-  private async connectOwned(selectedModel: string | null): Promise<AgyConnection> {
+  private async connectOwned(): Promise<AgyConnection> {
     if (this.cleanup) await this.cleanup
     if (this.cleanupFailure) throw this.cleanupFailure
-    const model = selectedModel ?? undefined
     const { agyExecutable, agyWrapper, nodeExecutable, reasoningEffort } = this.dependencies.config
     const launchSettings = JSON.stringify([agyExecutable, agyWrapper, nodeExecutable])
     if (this.connection && this.launchSettings !== launchSettings && !this.record.activeTurnId) await this.closeProcess()
@@ -136,7 +137,7 @@ export class AgentController {
       await this.checkWritable()
       const knownSession = this.record.conversationId
       if (knownSession) {
-        const session = await connection.resumeSession(knownSession, this.record.cwdRealpath, this.record.nativeChild ? selectedModel : model, reasoningEffort)
+        const session = await connection.resumeSession(knownSession, this.record.cwdRealpath)
         if (session.id !== knownSession) fail('PROTOCOL_UNSUPPORTED', 'Resume returned a different session.', 'session.resume')
         await this.commit([{ type: 'session.bound', ...(connection.runtimeVersion ? { runtimeVersion: connection.runtimeVersion } : {}), conversationId: knownSession, actualModel: session.model }])
       } else {
@@ -147,7 +148,7 @@ export class AgentController {
         try {
           await this.checkWritable()
           attempted = true
-          const session = await connection.startSession(this.record.cwdRealpath, model, reasoningEffort)
+          const session = await connection.startSession(this.record.cwdRealpath)
           await this.commit([
             { type: 'session.bound', ...(connection.runtimeVersion ? { runtimeVersion: connection.runtimeVersion } : {}), conversationId: session.id as ConversationId, actualModel: session.model },
             { type: 'intent.settled', operationId, state: 'confirmed' },
@@ -172,7 +173,7 @@ export class AgentController {
     if (!message) { await this.closeProcess(); return }
     let connection: AgyConnection
     const model = message.model === undefined ? (this.dependencies.config.model ?? null) : message.model
-    try { connection = await this.connect(model) } catch (error) { await this.handleFailure('connect', error); return }
+    try { connection = await this.connect() } catch (error) { await this.handleFailure('connect', error); return }
     if (!this.dependencies.config.enabled || this.record.queuePaused || this.record.parentFrozen) return
     const conversationId = this.record.conversationId!
     const operationId = randomUUID()
@@ -188,12 +189,16 @@ export class AgentController {
       await this.checkWritable()
       this.awaitingStart = { generation: this.record.generation, conversationId, messageId: message.messageId, events: [], bytes: 0, ready: startReady }
       attempted = true
+      const live = this.record.nativeChild
+        ? this.dependencies.childPermission?.(this.record.parentSessionId, this.agentId) ?? 'read-only'
+        : this.record.sandbox ?? 'read-only'
+      const permission = message.delegatedPermission ? narrowPermission(live, message.delegatedPermission) : live
+      const mode = this.dependencies.config.agyMode
       const turn = await connection.startTurn(conversationId, message.text, {
         model,
         effort: this.dependencies.config.reasoningEffort,
-        mode: this.dependencies.config.agyMode,
-        readOnly: !!message.readOnly || (!!this.record.nativeChild &&
-          this.dependencies.childPermission?.(this.record.parentSessionId, this.agentId) === 'read-only'),
+        mode: mode === 'auto' && permission === 'workspace-write' ? 'accept-edits' : mode,
+        readOnly: !!message.readOnly || permission === 'read-only',
       })
       const binding = this.notifications.then(async () => {
         const awaiting = this.awaitingStart!
@@ -225,9 +230,10 @@ export class AgentController {
     } catch (error) {
       this.awaitingStart = undefined
       releaseStart()
-      if (!attempted || this.definiteRejection(error)) await this.commit([{ type: 'intent.settled', operationId, state: 'rejected' }, { type: 'message.delivery', messageId: message.messageId, state: attempted ? 'failed' : 'cancelled' }])
+      const rejected = !attempted || this.definiteRejection(error)
+      if (rejected) await this.commit([{ type: 'intent.settled', operationId, state: 'rejected' }])
       else await this.markUnknown(operationId, message.messageId)
-      await this.handleFailure('turn.start', error)
+      await this.handleFailure('turn.start', error, rejected ? message.messageId : undefined)
     }
   }
 
@@ -263,6 +269,10 @@ export class AgentController {
     }
     if (turnId === this.record.activeTurnId && ['waiting_approval', 'waiting_input'].includes(this.record.execution) && method.startsWith('item/') && !this.document.approvals.some(approval => approval.state === 'pending')) {
       await this.commit([{ type: 'execution.changed', execution: 'running' }])
+    }
+    const model = this.connection?.activeModel
+    if (method === 'turn/completed' && turnId === this.record.activeTurnId && model && model !== this.record.actualModel) {
+      await this.commit([{ type: 'session.bound', conversationId: this.record.conversationId!, actualModel: model }])
     }
     const result = await this.dependencies.projector.project(this.agentId, generation, method, params)
     if (result.terminal) this.afterTerminal()
@@ -317,7 +327,7 @@ export class AgentController {
     await this.commit(facts, [{ generation: this.record.generation, turnId, itemId: null, kind: 'turn.terminal', data: { status: outcome.status, code } }])
   }
 
-  private async handleFailure(stage: string, error: unknown): Promise<void> {
+  private async handleFailure(stage: string, error: unknown, rejected?: MessageId): Promise<void> {
     this.dependencies.onError(this.agentId, stage, error)
     if (this.closed) return
     await this.dependencies.approvals.invalidate(this.agentId, stage)
@@ -330,16 +340,18 @@ export class AgentController {
       queuePaused: true,
       diagnosticCode: unknown && safeCode === 'PROCESS_EXITED' ? 'DELIVERY_UNKNOWN' : safeCode,
     }
-    const queued = this.document.messages.find(message => message.state === 'queued')
-    if (stage === 'connect' && !unknown && !this.record.activeTurnId && queued) {
+    const queued = this.document.messages.find(message => rejected ? message.messageId === rejected : message.state === 'queued')
+    if ((stage === 'connect' || rejected) && !unknown && !this.record.activeTurnId && queued) {
       const turnId = ('startup:' + queued.messageId) as TurnId
       const completedAt = new Date().toISOString()
       const outcome: TurnOutcome = {
         turnId, completedAt, status: 'failed', partial: false, selection: 'empty', errorCode: safeCode,
-        text: 'Antigravity 未启动本轮，任务未执行。请检查本机 agy CLI 路径、登录与兼容性，再明确续接。 (' + safeCode + ')',
+        text: safeCode === 'THREAD_NOT_FOUND'
+          ? '原 Antigravity 会话不可用，已保留会话映射，未另建会话或重发任务。'
+          : 'Antigravity 未启动本轮。请核对本机 agy 路径、登录及版本（最低 ' + MIN_VERIFIED_AGY_VERSION + '，可用 agy update 升级）。(' + safeCode + ')',
       }
       await this.dependencies.repository.commit(this.agentId, {
-        facts: [state, { type: 'turn.terminal', outcome, notification: { completionId: turnId, turnId, terminalRevision: this.record.revision + 1, autoReport: !this.record.nativeChild, state: 'pending', createdAt: completedAt } }],
+        facts: [state, { type: 'message.delivery', messageId: queued.messageId, state: 'failed' }, { type: 'turn.terminal', outcome, notification: { completionId: turnId, turnId, terminalRevision: this.record.revision + 1, autoReport: !this.record.nativeChild, state: 'pending', createdAt: completedAt } }],
         events: [{ generation: this.record.generation, turnId, itemId: null, kind: 'turn.terminal', data: { status: 'failed', code: safeCode } }],
       })
     } else if (this.record.activeTurnId) {

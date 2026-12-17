@@ -64,7 +64,8 @@ const messageFields = shape({
   replacesMessageId: nullable(string),
 })
 const message: Predicate = value => object(value) && messageFields(value) && (value.model === undefined || nullable(string)(value.model)) &&
-  (value.readOnly === undefined || boolean(value.readOnly))
+  (value.readOnly === undefined || boolean(value.readOnly)) &&
+  (value.delegatedPermission === undefined || oneOf('read-only', 'workspace-write', 'auto', 'danger-full-access')(value.delegatedPermission))
 const intent = shape({
   operationId: string,
   kind: oneOf('session.start', 'turn.start', 'turn.steer', 'turn.interrupt', 'approval.reply'),

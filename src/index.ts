@@ -37,7 +37,7 @@ export async function apply(ctx: Context, options: unknown): Promise<void> {
   ctx.effect(() => () => delivery.dispose(), 'antigravity-standby delivery projection')
   const repository = await StandbyRepository.open(host.storeRoot)
   const service = new StandbyService({
-    host, repository, config, factory: createConnectionFactory(ctx),
+    host, repository, config, factory: createConnectionFactory(ctx, version => log.warn('agy %s 尚未验证，将检查 ACP 协议与会话能力。', version)),
     reportTarget: record => liveReportTarget(ctx, record, delivery),
     diagnostic: (agentId, stage, code) => { log.warn('standby=%s stage=%s code=%s', agentId, stage, code) },
   })
@@ -57,7 +57,7 @@ export async function apply(ctx: Context, options: unknown): Promise<void> {
     'history.read': 'degraded',
     'progress.events': 'supported',
     'usage.report': 'supported',
-    'sandbox.readonly': 'supported',
+    'sandbox.readonly': 'degraded',
   }), 'Antigravity standby capabilities')
 
   ctx.provide('antigravityStandbyHost', host)
@@ -66,7 +66,11 @@ export async function apply(ctx: Context, options: unknown): Promise<void> {
   ctx.effect(() => installSettlementRouting(
     ctx.subagents,
     () => log.warn('Could not classify standby completion. Result kept in child.'),
-    (child, parent, seq) => service.nativeOutcome(child, parent, seq),
+    async (child, parentId, seq) => {
+      const parent = ctx.agents.get(parentId as typeof child.id)
+      if (!parent) return null
+      return service.claimNativeOutcome(await host.identity(parent), child.id, seq)
+    },
   ), 'antigravity-standby native settlement')
   ctx.tools.guard(guardChildRelay)
   registerProvider(ctx)

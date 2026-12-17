@@ -4,6 +4,7 @@
     "description": "進捗の確認、追問、アーカイブに対応する継続的な Antigravity CLI セッション"
   },
   "ui": {
+    "Only one-time decisions are available here.": "ここでは今回限りの許可または拒否ができます。",
     "Read only": "読み取り専用",
     "Workspace write": "ワークスペース内の編集",
     "Full access": "フルアクセス",
@@ -15,7 +16,7 @@
     "Auto": "自動",
     "Plan": "計画",
     "Antigravity CLI execution mode": "Antigravity CLI の実行モード",
-    "Read-only turns use Plan. Auto availability depends on the CLI session.": "読み取り専用ターンでは計画モードを使用します。自動モードの利用可否は CLI セッションに依存します。",
+    "Read-only turns use Plan. The CLI can act without asking, so use an isolated environment for strict read-only access. Workspace write limits Auto to Accept Edits.": "読み取り専用のターンは Plan を使います。CLI が確認なしで操作する場合があります。厳密な読み取り専用には隔離環境を使用してください。ワークスペース書き込み権限では Auto は Accept Edits に制限されます。",
     "Antigravity approval requested": "Antigravity が承認を要求しています",
     "Reconnecting to Antigravity approvals": "Antigravity の承認に再接続しています",
     "Child conversations": "会話",
@@ -77,7 +78,7 @@
     "Disconnected; showing saved activity": "切断されました。保存済みの履歴を表示しています",
     "Connecting to live updates": "リアルタイム更新に接続中",
     "Updated": "更新日時",
-    "Install official Antigravity CLI (agy >= 1.5.18) and sign in via agy acp --login. If installed, check agyExecutable, reload the plugin, and inspect to retry.": "Antigravity CLI（agy >= 1.5.18）をインストールし、agy acp --login でログインしてください。インストール済みなら agyExecutable を確認してください。",
+    "Install official Antigravity CLI (agy >= 1.5.30) and sign in via agy acp --login. If installed, check agyExecutable, reload the plugin, and inspect to retry.": "Antigravity CLI（agy >= 1.5.30）をインストールし、agy acp --login でログインしてください。インストール済みなら agyExecutable を確認してください。",
     "Run agy acp --login in your terminal to authenticate before resuming.": "再開前にターミナルで agy acp --login を実行してログインしてください。",
     "Queue is paused; explicitly resume to continue.": "キューは一時停止中です。続けるには再開してください。",
     "Waiting for available execution capacity.": "実行枠の空きを待っています。",
